@@ -311,7 +311,6 @@ if (Test-Path $oldBuildFile) {
 $buildContent = @'
 plugins {
     java
-    id("com.github.johnrengelman.shadow") version "8.1.1"
 }
 
 repositories {
@@ -349,11 +348,6 @@ dependencies {
 tasks.withType<JavaCompile> {
     options.encoding = "UTF-8"
     options.release.set(21)
-}
-
-tasks.named<com.github.jrengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
-    archiveClassifier.set("all")
-    // Include bbnors deps, exclude RuneLite (it's compileOnly)
 }
 
 tasks.register<JavaExec>("run") {
@@ -492,39 +486,39 @@ else {
 
 Write-Step "Step 10/10 - Installing plugin for Jagex Launcher"
 
-# Build the shadow (fat) JAR
-Push-Location $pluginDir
-$shadowBuilt = Invoke-Checked "Building fat JAR (shadowJar)" {
-    & .\gradlew.bat shadowJar 2>&1 | Out-Host
-}
-Pop-Location
+# Copy the plugin JAR + all bbnors dependency JARs to RuneLite's externalmanager folder
+$extMgrDir = Join-Path $HOME '.runelite' | Join-Path -ChildPath 'externalmanager'
+New-Item -ItemType Directory -Path $extMgrDir -Force | Out-Null
 
-if ($shadowBuilt) {
-    # Find the shadow JAR
-    $libsDir = Join-Path $pluginDir 'build' | Join-Path -ChildPath 'libs'
-    $shadowJar = Get-ChildItem $libsDir -Filter "*-all.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
+$pluginLibsDir = Join-Path $pluginDir 'build' | Join-Path -ChildPath 'libs'
+$pluginJar = Get-ChildItem $pluginLibsDir -Filter "*.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
 
-    if ($shadowJar) {
-        # Copy to RuneLite externalmanager folder
-        $extMgrDir = Join-Path $HOME '.runelite' | Join-Path -ChildPath 'externalmanager'
-        New-Item -ItemType Directory -Path $extMgrDir -Force | Out-Null
+if ($pluginJar) {
+    # Copy the plugin JAR
+    Copy-Item $pluginJar.FullName (Join-Path $extMgrDir 'bbnors-plugin.jar') -Force
+    $copiedCount = 1
 
-        Copy-Item $shadowJar.FullName (Join-Path $extMgrDir 'bbnors-plugin.jar') -Force
-        Write-Ok "Installed bbnors-plugin.jar to $extMgrDir"
-        Write-Info "To use with Jagex Launcher:"
-        Write-Info "  1. Open RuneLite (via Jagex Launcher)"
-        Write-Info "  2. Install 'Plugin Sideloader' from the Plugin Hub (wrench icon > Plugin Hub)"
-        Write-Info "  3. Restart RuneLite - bbnors will load automatically"
-        $script:stepsPassed++
+    # Copy all bbnors dependency JARs
+    $bbnorsModules = @('bbnors-core', 'bbnors-motion', 'bbnors-engine', 'bbnors-api')
+    foreach ($mod in $bbnorsModules) {
+        $modLibs = Join-Path $bbnorsDir $mod | Join-Path -ChildPath 'build' | Join-Path -ChildPath 'libs'
+        $modJar = Get-ChildItem $modLibs -Filter "*.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($modJar) {
+            Copy-Item $modJar.FullName (Join-Path $extMgrDir $modJar.Name) -Force
+            $copiedCount++
+        }
     }
-    else {
-        Write-Fail "Shadow JAR not found in $libsDir"
-        Write-Info "The dev launcher (gradlew run) still works."
-        $script:stepsFailed++
-    }
+
+    Write-Ok "Installed $copiedCount JARs to $extMgrDir"
+    Write-Info "To use with Jagex Launcher:"
+    Write-Info "  1. Open RuneLite (via Jagex Launcher)"
+    Write-Info "  2. Install 'Plugin Sideloader' from the Plugin Hub (wrench icon > Plugin Hub)"
+    Write-Info "  3. Restart RuneLite - bbnors will load automatically"
+    $script:stepsPassed++
 }
 else {
-    Write-Fail "Shadow JAR build failed (dev launcher still works)"
+    Write-Fail "Plugin JAR not found in $pluginLibsDir"
+    Write-Info "The dev launcher (gradlew run) still works."
     $script:stepsFailed++
 }
 
