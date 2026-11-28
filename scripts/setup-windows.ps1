@@ -288,6 +288,13 @@ Write-Step "Step 6/9 - Configuring build file"
 
 $buildFile = Join-Path $pluginDir "build.gradle.kts"
 
+# Remove the example-plugin's Groovy build file — Gradle prefers it over .kts
+$oldBuildFile = Join-Path $pluginDir "build.gradle"
+if (Test-Path $oldBuildFile) {
+    Remove-Item $oldBuildFile -Force
+    Write-Info "Removed old build.gradle (replaced by build.gradle.kts)"
+}
+
 # Use single-quoted here-string (no variable expansion) then replace placeholders
 $buildContent = @'
 plugins {
