@@ -75,6 +75,7 @@ public class BbnorsPlugin extends Plugin {
 
     private RuneLiteGameClient gameClient;
     private int lastTick;
+    private boolean diagnosticEnabled = true;
 
     @Override
     protected void startUp() {
@@ -111,8 +112,22 @@ public class BbnorsPlugin extends Plugin {
         int currentTick = client.getTickCount();
         if (currentTick != lastTick) {
             lastTick = currentTick;
-            // Future: notify tick-based waits, update statistics, etc.
+
+            // Run the adapter diagnostic every 10 ticks (~6 seconds).
+            // This exercises every GameClient method and prints a report.
+            // Remove or increase the interval once the adapter is verified.
+            if (diagnosticEnabled && currentTick % 10 == 0) {
+                AdapterDiagnostic.run(gameClient);
+            }
         }
+    }
+
+    /**
+     * Enable/disable the diagnostic printout (on by default for initial testing).
+     * Call {@code setDiagnosticEnabled(false)} once you've verified the adapter works.
+     */
+    public void setDiagnosticEnabled(boolean enabled) {
+        this.diagnosticEnabled = enabled;
     }
 
     /**
