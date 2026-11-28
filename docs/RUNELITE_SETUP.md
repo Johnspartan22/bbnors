@@ -201,33 +201,24 @@ RuneLiteNpc.java
 RuneLitePlayer.java
 ```
 
-## Step 5: First build (expect compile errors)
+## Step 5: Build
 
 ```powershell
 .\gradlew.bat build
 ```
 
-**This will likely show compile errors.** That's expected and part of the learning.
-The RuneLite API changes between versions, so some method names or signatures won't
-match exactly. Common fixes:
+This should compile cleanly. The adapter already targets the current RuneLite API
+(WorldView for entities/scene, ComponentID for widgets, etc.).
 
-| Error | Likely fix |
-|---|---|
-| `cannot find symbol: method getPlayerId()` | Change to `getId()` or check RuneLite's `Player` javadoc |
-| `cannot find symbol: class TileItem` | May be `ItemLayer` or accessed differently; check `Tile` javadoc |
-| `cannot find symbol: method getGroundItems()` | Tiles may use `getItemLayer()` → `getItems()` |
-| `cannot find symbol: WidgetInfo.BANK_CONTAINER` | Widget IDs change; search RuneLite source for the bank widget |
-| `cannot find symbol: method getTransformedComposition()` | May be `getComposition()` or `transform()` |
-| `incompatible types` on Perspective methods | Parameter types may differ; check Perspective javadoc |
+If you see deprecation **warnings** about `InventoryID`, those are expected — the
+enum still works but will eventually be replaced by raw int container IDs.
 
-**How to find the right method names:**
+If you hit **compile errors** after updating `runeliteVersion` in `build.gradle`,
+the RuneLite API likely changed. Common things to check:
 
-In IntelliJ, press **Ctrl+Shift+F** to search across all dependencies (including
-RuneLite's source). Or browse the API on GitHub:
-https://github.com/runelite/runelite/tree/master/runelite-api/src/main/java/net/runelite/api
-
-Fix each error, rebuild with `.\gradlew.bat build`, repeat. This is where most of
-the learning happens — you'll see exactly how RuneLite exposes game state.
+- Browse the RuneLite API javadoc at https://static.runelite.net/runelite-api/apidocs/
+- In IntelliJ: **Ctrl+click** into a RuneLite type to see its current methods
+- In IntelliJ: **Ctrl+Shift+F** to search across RuneLite's source JARs
 
 ## Step 6: Run it
 
@@ -340,9 +331,8 @@ When you change adapter code, edit in `bbnors-runelite` and copy to the plugin p
 5. **Run → Edit Configurations → + → Gradle** → task: `run` → Apply
 6. Click the green **Run** button to launch RuneLite with the plugin
 
-IntelliJ's advantage: when a RuneLite method name is wrong, you can **Ctrl+click**
-into the RuneLite API source and see exactly what methods exist. This is the fastest
-way to fix the compile errors from step 5.
+IntelliJ's advantage: you can **Ctrl+click** into any RuneLite type to see exactly
+what methods exist. This is essential for exploring the API as you extend the adapter.
 
 > **Tip:** If IntelliJ shows red underlines everywhere, go to
 > **File → Invalidate Caches → Invalidate and Restart**. It sometimes needs a nudge

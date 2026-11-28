@@ -1,8 +1,8 @@
 package org.bbnors.runelite;
 
 import net.runelite.api.Client;
+import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetInfo;
 
 import org.bbnors.api.model.InterfaceLayout;
 import org.bbnors.core.geom.Rect;
@@ -19,12 +19,12 @@ import org.bbnors.core.geom.Rect;
  * them, so it works in both fixed and resizable modes. If a widget isn't loaded, we fall back
  * to the classic fixed-mode positions.
  *
- * <p><b>Widget IDs used:</b>
+ * <p><b>Widget IDs used (via ComponentID, replacing deprecated WidgetInfo):</b>
  * <ul>
- *   <li>Viewport: WidgetInfo.FIXED_VIEWPORT / RESIZABLE_VIEWPORT</li>
- *   <li>Inventory: WidgetInfo.INVENTORY (group 149)</li>
- *   <li>Bank: WidgetInfo.BANK_ITEM_CONTAINER (group 12)</li>
- *   <li>Minimap: WidgetInfo.FIXED_VIEWPORT_MINIMAP_DRAW_AREA</li>
+ *   <li>Viewport: fixed mode group 548 (looked up by group/child)</li>
+ *   <li>Inventory: ComponentID.INVENTORY_CONTAINER (group 149)</li>
+ *   <li>Bank deposit: ComponentID.BANK_DEPOSIT_INVENTORY (group 12)</li>
+ *   <li>Minimap: ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA</li>
  * </ul>
  */
 final class RuneLiteInterfaceLayout implements InterfaceLayout {
@@ -58,7 +58,16 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
 
     @Override
     public Rect viewport() {
-        return widgetRect(WidgetInfo.FIXED_VIEWPORT, FALLBACK_VIEWPORT);
+        // Fixed-mode viewport pane — group 548. Use group/child lookup since
+        // ComponentID has no single FIXED_VIEWPORT constant. Falls back to the
+        // classic 765×503 position if the widget isn't loaded.
+        Widget w = client.getWidget(548, 10);
+        if (w == null || w.isHidden()) return FALLBACK_VIEWPORT;
+        return new Rect(
+                w.getCanvasLocation().getX(),
+                w.getCanvasLocation().getY(),
+                w.getWidth(),
+                w.getHeight());
     }
 
     /**
@@ -67,7 +76,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
      */
     @Override
     public Rect inventorySlot(int slot) {
-        Rect inv = widgetRect(WidgetInfo.INVENTORY, FALLBACK_INVENTORY);
+        Rect inv = widgetRect(ComponentID.INVENTORY_CONTAINER, FALLBACK_INVENTORY);
         int col = slot % INV_COLS;
         int row = slot / INV_COLS;
         return new Rect(
@@ -85,7 +94,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
 
     @Override
     public Rect bankDepositInventory() {
-        return widgetRect(WidgetInfo.BANK_DEPOSIT_INVENTORY, FALLBACK_BANK_DEPOSIT);
+        return widgetRect(ComponentID.BANK_DEPOSIT_INVENTORY, FALLBACK_BANK_DEPOSIT);
     }
 
     @Override
@@ -95,15 +104,16 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
 
     @Override
     public Rect minimap() {
-        return widgetRect(WidgetInfo.FIXED_VIEWPORT_MINIMAP_DRAW_AREA, FALLBACK_MINIMAP);
+        return widgetRect(ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA, FALLBACK_MINIMAP);
     }
 
     /**
-     * Learning: Reads a widget's on-screen rectangle. If the widget isn't loaded (happens
-     * when the interface mode doesn't use it), we return the fallback.
+     * Learning: Reads a widget's on-screen rectangle by its packed component ID
+     * (from {@link ComponentID}). If the widget isn't loaded (happens when the
+     * interface mode doesn't use it), we return the fallback.
      */
-    private Rect widgetRect(WidgetInfo info, Rect fallback) {
-        Widget w = client.getWidget(info);
+    private Rect widgetRect(int componentId, Rect fallback) {
+        Widget w = client.getWidget(componentId);
         if (w == null || w.isHidden()) return fallback;
         return new Rect(
                 w.getCanvasLocation().getX(),

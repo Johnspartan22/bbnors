@@ -25,7 +25,7 @@ final class RuneLitePlayer extends RuneLiteActor implements Player {
     @Override
     public int id() {
         // Players don't have a game-cache ID like NPCs; use the player index in the list
-        return player.getPlayerId();
+        return player.getId();
     }
 
     @Override

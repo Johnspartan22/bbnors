@@ -4,14 +4,14 @@ import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
-import net.runelite.api.ItemID;
 import net.runelite.api.Scene;
 import net.runelite.api.Tile;
 import net.runelite.api.TileItem;
+import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetInfo;
 import net.runelite.client.game.ItemManager;
 
 import org.bbnors.api.model.CollisionMap;
@@ -99,16 +99,18 @@ public final class RuneLiteGameClient implements GameClient {
     }
 
     /**
-     * Learning: RuneLite gives us all loaded NPCs. We wrap each one. The list is a snapshot —
-     * NPCs can despawn between when we read this and when a script acts on one, which is why
-     * Entity.valid() exists.
+     * Learning: RuneLite gives us all loaded NPCs via the top-level WorldView. We wrap each one.
+     * The list is a snapshot — NPCs can despawn between when we read this and when a script acts
+     * on one, which is why Entity.valid() exists.
+     *
+     * <p>WorldView.npcs() returns an IndexedObjectSet (not a List), which is iterable.
      */
     @Override
     public List<Npc> npcs() {
-        List<net.runelite.api.NPC> rlNpcs = client.getNpcs();
-        if (rlNpcs == null) return Collections.emptyList();
-        List<Npc> out = new ArrayList<>(rlNpcs.size());
-        for (net.runelite.api.NPC n : rlNpcs) {
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return Collections.emptyList();
+        List<Npc> out = new ArrayList<>();
+        for (net.runelite.api.NPC n : wv.npcs()) {
             if (n != null) {
                 out.add(new RuneLiteNpc(n, client));
             }
@@ -118,10 +120,10 @@ public final class RuneLiteGameClient implements GameClient {
 
     @Override
     public List<Player> players() {
-        List<net.runelite.api.Player> rlPlayers = client.getPlayers();
-        if (rlPlayers == null) return Collections.emptyList();
-        List<Player> out = new ArrayList<>(rlPlayers.size());
-        for (net.runelite.api.Player p : rlPlayers) {
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return Collections.emptyList();
+        List<Player> out = new ArrayList<>();
+        for (net.runelite.api.Player p : wv.players()) {
             if (p != null) {
                 out.add(new RuneLitePlayer(p, client));
             }
@@ -137,11 +139,13 @@ public final class RuneLiteGameClient implements GameClient {
     @Override
     public List<GameObject> objects() {
         List<GameObject> out = new ArrayList<>();
-        Scene scene = client.getScene();
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return out;
+        Scene scene = wv.getScene();
         if (scene == null) return out;
         Tile[][][] tiles = scene.getTiles();
         if (tiles == null) return out;
-        int plane = client.getPlane();
+        int plane = wv.getPlane();
         if (plane < 0 || plane >= tiles.length || tiles[plane] == null) return out;
         for (Tile[] row : tiles[plane]) {
             if (row == null) continue;
@@ -167,11 +171,13 @@ public final class RuneLiteGameClient implements GameClient {
     @Override
     public List<GroundItem> groundItems() {
         List<GroundItem> out = new ArrayList<>();
-        Scene scene = client.getScene();
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return out;
+        Scene scene = wv.getScene();
         if (scene == null) return out;
         Tile[][][] tiles = scene.getTiles();
         if (tiles == null) return out;
-        int plane = client.getPlane();
+        int plane = wv.getPlane();
         if (plane < 0 || plane >= tiles.length || tiles[plane] == null) return out;
         for (Tile[] row : tiles[plane]) {
             if (row == null) continue;
@@ -214,11 +220,11 @@ public final class RuneLiteGameClient implements GameClient {
 
     /**
      * Learning: The bank is open when its top-level widget is visible. Widget group 12 is
-     * the bank interface in OSRS's widget system.
+     * the bank interface in OSRS's widget system. ComponentID replaces the deprecated WidgetInfo.
      */
     @Override
     public boolean bankOpen() {
-        Widget bankWidget = client.getWidget(WidgetInfo.BANK_CONTAINER);
+        Widget bankWidget = client.getWidget(ComponentID.BANK_CONTAINER);
         return bankWidget != null && !bankWidget.isHidden();
     }
 
@@ -227,6 +233,10 @@ public final class RuneLiteGameClient implements GameClient {
         return containerToItems(InventoryID.BANK);
     }
 
+    // InventoryID enum is deprecated but its raw int values aren't published in the javadoc.
+    // Using the enum via getItemContainer(InventoryID) still works; migrate to raw int IDs
+    // (via getItemContainer(int)) once the values are confirmed.
+    @SuppressWarnings("deprecation")
     private List<Item> containerToItems(InventoryID id) {
         ItemContainer container = client.getItemContainer(id);
         if (container == null) return Collections.emptyList();
@@ -294,17 +304,22 @@ public final class RuneLiteGameClient implements GameClient {
 
     /**
      * Learning: Converting a world tile to a screen pixel requires two steps in RuneLite:
-     * 1. WorldPoint → LocalPoint (scene-relative coordinates)
+     * 1. WorldPoint → LocalPoint (scene-relative coordinates) via WorldView
      * 2. LocalPoint → canvas point via Perspective.localToCanvas()
      * This is one of the trickiest parts of the adapter because OSRS uses a 3D projection.
+     *
+     * <p>LocalPoint.fromWorld(WorldView, WorldPoint) replaces the deprecated
+     * fromWorld(Client, WorldPoint).
      */
     @Override
     public Vec2 tileToScreen(org.bbnors.api.model.Tile tile) {
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return null;
         WorldPoint wp = new WorldPoint(tile.x(), tile.y(), tile.plane());
-        LocalPoint lp = LocalPoint.fromWorld(client, wp);
+        LocalPoint lp = LocalPoint.fromWorld(wv, wp);
         if (lp == null) return null;
         net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
-                client, lp, client.getPlane());
+                client, lp, wv.getPlane());
         return canvas != null ? new Vec2(canvas.getX(), canvas.getY()) : null;
     }
 
@@ -314,8 +329,10 @@ public final class RuneLiteGameClient implements GameClient {
      */
     @Override
     public Vec2 tileToMinimap(org.bbnors.api.model.Tile tile) {
+        WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return null;
         WorldPoint wp = new WorldPoint(tile.x(), tile.y(), tile.plane());
-        LocalPoint lp = LocalPoint.fromWorld(client, wp);
+        LocalPoint lp = LocalPoint.fromWorld(wv, wp);
         if (lp == null) return null;
         net.runelite.api.Point mm = net.runelite.api.Perspective.localToMinimap(
                 client, lp);

@@ -39,13 +39,15 @@ final class RuneLiteCollisionMap implements CollisionMap {
      */
     @Override
     public boolean walkable(int x, int y, int plane) {
-        CollisionData[] data = client.getCollisionMaps();
+        net.runelite.api.WorldView wv = client.getTopLevelWorldView();
+        if (wv == null) return false;
+        CollisionData[] data = wv.getCollisionMaps();
         if (data == null || plane < 0 || plane >= data.length || data[plane] == null) {
             return false;
         }
         // Convert world coords to scene coords
-        int sceneX = x - client.getBaseX();
-        int sceneY = y - client.getBaseY();
+        int sceneX = x - wv.getBaseX();
+        int sceneY = y - wv.getBaseY();
         int[][] flags = data[plane].getFlags();
         if (sceneX < 0 || sceneY < 0 || sceneX >= flags.length || sceneY >= flags[sceneX].length) {
             return false; // Outside the loaded scene
