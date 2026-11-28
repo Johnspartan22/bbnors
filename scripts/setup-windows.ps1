@@ -61,8 +61,10 @@ Write-Step "Step 1/9 - Checking Java 21"
 
 $javaOk = $false
 if (Test-Command "java") {
-    $javaVer = & java -version 2>&1 | Select-Object -First 1
-    if ($javaVer -match '"21\.' -or $javaVer -match ' 21\.') {
+    $ErrorActionPreference = "Continue"
+    $javaVer = (& java -version 2>&1) -join ' ' | Select-Object -First 1
+    $ErrorActionPreference = "Stop"
+    if ("$javaVer" -match '"21\.' -or "$javaVer" -match ' 21\.') {
         Write-Ok "Java 21 found: $javaVer"
         $javaOk = $true
         $script:stepsSkipped++
@@ -104,8 +106,10 @@ if (-not $javaOk) {
             $env:Path = $env:Path + ';' + $jdkBin
 
             # Re-check
-            $javaVer = & java -version 2>&1 | Select-Object -First 1
-            if ($javaVer -match '"21\.' -or $javaVer -match ' 21\.') {
+            $ErrorActionPreference = "Continue"
+            $javaVer = (& java -version 2>&1) -join ' ' | Select-Object -First 1
+            $ErrorActionPreference = "Stop"
+            if ("$javaVer" -match '"21\.' -or "$javaVer" -match ' 21\.') {
                 Write-Ok "Fixed! Java 21 now available: $javaVer"
                 $javaOk = $true
                 $script:stepsPassed++
