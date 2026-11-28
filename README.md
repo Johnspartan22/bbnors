@@ -96,6 +96,7 @@ System.out.println(MotionMetrics.of(s, m.end(), null));   // duration, peak spee
 | [SIMULATOR](docs/SIMULATOR.md) | simulated server architecture and limitations |
 | [MOVEMENT_DEFAULTS](docs/MOVEMENT_DEFAULTS.md) | every default: derived, measured, engineering choice or assumption |
 | [GAME_CLIENT](docs/GAME_CLIENT.md) | the adapter interface |
+| [RUNELITE_SETUP](docs/RUNELITE_SETUP.md) | complete setup guide: build, install, test against the official client |
 | [MOVEMENT_ENGINE](docs/MOVEMENT_ENGINE.md) | paths, arc length, timing laws, planning, playback |
 | [TIMING_ENGINE](docs/TIMING_ENGINE.md) | timing profiles, waits, schedulers |
 | [MOVEMENT_VISUALIZATION](docs/MOVEMENT_VISUALIZATION.md) | the lab: comparison, replay, batch evaluation |
