@@ -285,8 +285,8 @@ public final class AdapterDiagnostic {
         try {
             var cam = gc.camera();
             sb.append("  yawRange   = ").append(cam.yawRange()).append('\n');
-            sb.append("  pitchMin   = ").append(cam.pitchMin()).append('\n');
-            sb.append("  pitchMax   = ").append(cam.pitchMax()).append('\n');
+            sb.append("  minPitch   = ").append(cam.minPitch()).append('\n');
+            sb.append("  maxPitch   = ").append(cam.maxPitch()).append('\n');
             check(sb, "yawRange", cam.yawRange() == 2048, "OSRS uses 2048 units per revolution");
         } catch (Exception e) {
             fail(sb, "Camera", e);
