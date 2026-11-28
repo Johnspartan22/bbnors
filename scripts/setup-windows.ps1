@@ -38,13 +38,19 @@ function Invoke-Checked {
     param([string]$description, [scriptblock]$block)
     Write-Info "Running: $description"
     try {
+        # Temporarily allow stderr output without terminating (Gradle, git, java
+        # all write informational messages to stderr that are not errors)
+        $oldPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         & $block
+        $ErrorActionPreference = $oldPref
         if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
             throw "Command exited with code $LASTEXITCODE"
         }
         return $true
     }
     catch {
+        $ErrorActionPreference = $oldPref
         Write-Fail "$description"
         Write-Host "    Error: $_" -ForegroundColor Red
         return $false
@@ -178,10 +184,14 @@ if (Test-Path (Join-Path $bbnorsDir ".git")) {
     Write-Skip "bbnors already cloned at $bbnorsDir"
     Write-Info "Pulling latest changes..."
     Push-Location $bbnorsDir
-    $pulled = Invoke-Checked "git pull" { git pull --ff-only 2>&1 | Out-Host }
+    # Reset to match remote — safe because users shouldn't have local edits here
+    $pulled = Invoke-Checked "git fetch and reset to latest" {
+        git fetch origin 2>&1 | Out-Host
+        git reset --hard origin/main 2>&1 | Out-Host
+    }
     Pop-Location
     if (-not $pulled) {
-        Write-Info "Pull failed (maybe you have local changes). Continuing with existing code."
+        Write-Info "Pull failed (maybe no internet). Continuing with existing code."
     }
     $script:stepsSkipped++
 }
@@ -219,7 +229,8 @@ foreach ($i in 0..3) {
     }
 }
 
-if ($allJarsExist) {
+if ($allJarsExist -and -not $pulled) {
+    # Only skip if we didn't just update the source
     Write-Skip "All 4 bbnors JARs already built"
     foreach ($name in $jarNames) {
         Write-Info "  Found: $name"
@@ -227,6 +238,7 @@ if ($allJarsExist) {
     $script:stepsSkipped++
 }
 else {
+    if ($pulled) { Write-Info "Source updated - rebuilding JARs..." }
     Push-Location $bbnorsDir
     $built = Invoke-Checked "Gradle build (this may take a minute the first time)" {
         & .\gradlew.bat :bbnors-core:jar :bbnors-motion:jar :bbnors-engine:jar :bbnors-api:jar 2>&1 | Out-Host
