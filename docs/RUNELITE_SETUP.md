@@ -119,7 +119,7 @@ repositories {
     mavenCentral()
 }
 
-val runeLiteVersion = "latest.release"
+val runeLiteVersion = "1.10.44"   // ← keep in sync with bbnors-runelite/build.gradle
 val bbnorsDir = "../bbnors"   // ← adjust if your bbnors checkout is elsewhere
 
 java {
@@ -144,6 +144,8 @@ dependencies {
     ))
 
     testImplementation("junit:junit:4.13.2")
+    // RuneLite client on test classpath so the test launcher can start it
+    testImplementation("net.runelite:client:$runeLiteVersion")
 }
 
 tasks.withType<JavaCompile> {
@@ -151,10 +153,11 @@ tasks.withType<JavaCompile> {
     options.release.set(21)
 }
 
-// This task launches RuneLite with your plugin loaded
+// Launch RuneLite with the bbnors plugin loaded via ExternalPluginManager.
+// The launcher class lives in src/test/java (see step 4b).
 tasks.register<JavaExec>("run") {
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("net.runelite.client.RuneLite")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("org.bbnors.runelite.BbnorsPluginTest")
     jvmArgs = listOf(
         "-ea",                                    // enable assertions
         "--add-opens=java.base/java.lang=ALL-UNNAMED"  // RuneLite needs this on JDK 17+
@@ -180,7 +183,37 @@ Copy-Item ..\bbnors\bbnors-runelite\src\main\java\org\bbnors\runelite\*.java `
     src\main\java\org\bbnors\runelite\
 ```
 
-Verify you have all 11 files:
+### Step 4b: Create the test launcher
+
+RuneLite only auto-loads its own hub plugins. To load an external plugin during
+development, you need a small launcher class that calls `ExternalPluginManager.loadBuiltin()`.
+This is the same pattern RuneLite's own example-plugin template uses.
+
+```powershell
+New-Item -ItemType Directory -Path src\test\java\org\bbnors\runelite -Force
+```
+
+Create `src\test\java\org\bbnors\runelite\BbnorsPluginTest.java` with this content:
+
+```java
+package org.bbnors.runelite;
+
+import net.runelite.client.RuneLite;
+import net.runelite.client.externalplugins.ExternalPluginManager;
+
+public class BbnorsPluginTest {
+    public static void main(String[] args) throws Exception {
+        ExternalPluginManager.loadBuiltin(BbnorsPlugin.class);
+        RuneLite.main(args);
+    }
+}
+```
+
+This tells RuneLite to load `BbnorsPlugin` as a built-in external plugin before
+starting, so it appears in the plugin list without needing to be published to
+the plugin hub.
+
+Verify you have all 13 adapter files plus the test launcher:
 
 ```powershell
 dir src\main\java\org\bbnors\runelite\
@@ -189,8 +222,10 @@ dir src\main\java\org\bbnors\runelite\
 You should see:
 ```
 AdapterDiagnostic.java
+BbnorsConfig.java
 BbnorsPlugin.java
 RuneLiteActor.java
+RuneLiteCameraModel.java
 RuneLiteCollisionMap.java
 RuneLiteGameClient.java
 RuneLiteGameObject.java
@@ -293,7 +328,7 @@ toggle it on. (It may auto-enable since it's a local plugin.)
 | "JAVA_HOME does not point to the JDK" | Set JAVA_HOME to the JDK root (not the `bin` subfolder) |
 | RuneLite opens but crashes on login | The `--add-opens` JVM arg is missing — check step 3 |
 | Plugin doesn't appear in the list | Check that `@PluginDescriptor` annotation is on `BbnorsPlugin` |
-| "No suitable client found" on run | RuneLite `latest.release` may need Maven cache; try specifying a version like `1.10.44` |
+| "No suitable client found" on run | Maven cache may be stale; try `.\gradlew.bat --refresh-dependencies run` |
 | Diagnostic shows all FAILs | You're probably not logged in yet — log in first |
 | Diagnostic shows some WARNs | Expected for things like "no ground items nearby" |
 | `ClassNotFoundException` for bbnors classes | The JAR paths in `build.gradle.kts` are wrong — check step 3 |
@@ -316,6 +351,7 @@ C:\Users\YourName\
   bbnors-rl-plugin\              ← RuneLite plugin project (runs the adapter)
     build.gradle.kts             ← configured in step 3
     src\main\java\org\bbnors\runelite\   ← copied from bbnors-runelite
+    src\test\java\org\bbnors\runelite\BbnorsPluginTest.java  ← launcher
 ```
 
 The `bbnors-runelite` module in the main repo is the canonical source. The

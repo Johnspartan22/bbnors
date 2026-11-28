@@ -36,6 +36,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     private static final Rect FALLBACK_MINIMAP = new Rect(555, 10, 144, 144);
     private static final Rect FALLBACK_INVENTORY = new Rect(553, 205, 180, 260);
     private static final Rect FALLBACK_BANK_DEPOSIT = new Rect(420, 290, 40, 26);
+    private static final Rect FALLBACK_BANK = new Rect(34, 54, 390, 240);
     private static final Rect FALLBACK_BANK_CLOSE = new Rect(476, 24, 22, 22);
 
     // Inventory grid constants
@@ -85,11 +86,21 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
                 INV_SLOT_W, INV_SLOT_H);
     }
 
+    /**
+     * Learning: Bank slots are arranged in an 8-column grid inside the bank container widget.
+     * We read the container's on-screen position and calculate slot offsets relative to it,
+     * the same way inventorySlot() works. The fallback uses absolute positions from the
+     * classic fixed-mode layout.
+     */
     @Override
     public Rect bankSlot(int index) {
+        Rect bank = widgetRect(ComponentID.BANK_ITEM_CONTAINER, FALLBACK_BANK);
         int col = index % BANK_COLS;
         int row = index / BANK_COLS;
-        return new Rect(40 + col * BANK_PAD_X, 60 + row * BANK_PAD_Y, BANK_SLOT_W, BANK_SLOT_H);
+        return new Rect(
+                bank.x() + 6 + col * BANK_PAD_X,
+                bank.y() + 6 + row * BANK_PAD_Y,
+                BANK_SLOT_W, BANK_SLOT_H);
     }
 
     @Override

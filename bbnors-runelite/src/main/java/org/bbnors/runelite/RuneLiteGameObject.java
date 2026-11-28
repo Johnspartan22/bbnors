@@ -2,6 +2,7 @@ package org.bbnors.runelite;
 
 import net.runelite.api.Client;
 import net.runelite.api.ObjectComposition;
+import net.runelite.api.TileObject;
 import net.runelite.api.coords.WorldPoint;
 
 import org.bbnors.api.model.GameObject;
@@ -14,22 +15,28 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Adapts a RuneLite {@link net.runelite.api.GameObject} to bbnors's {@link GameObject}.
+ * Adapts a RuneLite {@link TileObject} to bbnors's {@link GameObject}.
  *
- * <p><b>Learning notes:</b> Game objects are static scene elements: trees, rocks, doors,
- * bank booths, furnaces, etc. Like NPCs, their definition data (name, actions) comes from
- * an object "composition" loaded from the game cache. Some objects transform based on game
- * state (e.g., a tree becoming a stump), handled by getImpostor().
+ * <p><b>Learning notes:</b> OSRS has four types of scene objects, all implementing TileObject:
+ * <ul>
+ *   <li>{@code GameObject} — standard objects: trees, rocks, bank booths, furnaces</li>
+ *   <li>{@code WallObject} — walls and doors</li>
+ *   <li>{@code DecorativeObject} — wall decorations (torches, curtains)</li>
+ *   <li>{@code GroundObject} — floor decorations (flowers, floor tiles)</li>
+ * </ul>
+ * Their definition data (name, actions) comes from an ObjectComposition loaded from the game
+ * cache. Some objects transform based on game state (e.g., a tree becoming a stump or a door
+ * opening), handled by getImpostor().
  *
- * <p><b>Screen bounds:</b> Game objects provide a "clickbox" — the shape on screen where
+ * <p><b>Screen bounds:</b> TileObjects provide a "clickbox" — the shape on screen where
  * clicks register. We convert it to a bounding Rect.
  */
 final class RuneLiteGameObject implements GameObject {
 
-    private final net.runelite.api.GameObject obj;
+    private final TileObject obj;
     private final Client client;
 
-    RuneLiteGameObject(net.runelite.api.GameObject obj, Client client) {
+    RuneLiteGameObject(TileObject obj, Client client) {
         this.obj = obj;
         this.client = client;
     }

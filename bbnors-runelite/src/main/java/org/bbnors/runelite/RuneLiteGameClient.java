@@ -39,9 +39,11 @@ import java.util.Optional;
  * scripts expect. The key insight is that the {@code GameClient} interface was designed to be
  * thin — it asks for snapshots of game state and doesn't care how they're obtained.
  *
- * <p><b>Thread safety:</b> RuneLite's client methods are generally safe to call from any thread
- * for reads, but values can change between calls. The bbnors {@code GameState} wrapper caches
- * per tick, so we don't need our own caching here — just null-safe reads.
+ * <p><b>Thread safety:</b> Most RuneLite client getters are safe to call from any thread for
+ * reads, but values can change between calls. Some methods (notably {@code ItemManager} lookups
+ * when {@code -ea} is enabled) assert the client thread — callers that read item data from a
+ * script thread may see assertion errors. The bbnors {@code GameState} wrapper caches per tick,
+ * so we don't need our own caching here — just null-safe reads.
  *
  * <p><b>What's here vs what's missing:</b> This covers the core contract (entities, containers,
  * basic interface, collision, camera). Extensions like skills, prayer, and chat are future work
@@ -131,9 +133,14 @@ public final class RuneLiteGameClient implements GameClient {
     }
 
     /**
-     * Learning: Game objects in OSRS are static scene elements (trees, rocks, doors, etc.).
-     * RuneLite stores them per-tile in the scene. We iterate all loaded tiles and collect
-     * the objects. This is more expensive than the NPC list but objects rarely change.
+     * Learning: OSRS has four types of scene objects, all stored per-tile:
+     * <ul>
+     *   <li>GameObject — standard objects (trees, rocks, bank booths)</li>
+     *   <li>WallObject — walls and doors</li>
+     *   <li>DecorativeObject — wall decorations (torches, curtains)</li>
+     *   <li>GroundObject — floor decorations (flowers, floor tiles)</li>
+     * </ul>
+     * All implement TileObject, so our wrapper handles them uniformly.
      */
     @Override
     public List<GameObject> objects() {
@@ -150,6 +157,7 @@ public final class RuneLiteGameClient implements GameClient {
             if (row == null) continue;
             for (Tile tile : row) {
                 if (tile == null) continue;
+                // Standard game objects (trees, rocks, etc.)
                 net.runelite.api.GameObject[] gameObjects = tile.getGameObjects();
                 if (gameObjects != null) {
                     for (net.runelite.api.GameObject go : gameObjects) {
@@ -157,6 +165,21 @@ public final class RuneLiteGameClient implements GameClient {
                             out.add(new RuneLiteGameObject(go, client));
                         }
                     }
+                }
+                // Walls and doors
+                net.runelite.api.WallObject wall = tile.getWallObject();
+                if (wall != null) {
+                    out.add(new RuneLiteGameObject(wall, client));
+                }
+                // Decorative wall objects (torches, curtains)
+                net.runelite.api.DecorativeObject deco = tile.getDecorativeObject();
+                if (deco != null) {
+                    out.add(new RuneLiteGameObject(deco, client));
+                }
+                // Ground/floor decorations (flowers, floor tiles)
+                net.runelite.api.GroundObject ground = tile.getGroundObject();
+                if (ground != null) {
+                    out.add(new RuneLiteGameObject(ground, client));
                 }
             }
         }
@@ -245,10 +268,19 @@ public final class RuneLiteGameClient implements GameClient {
         for (int slot = 0; slot < raw.length; slot++) {
             net.runelite.api.Item ri = raw[slot];
             if (ri != null && ri.getId() != -1 && ri.getId() != 0) {
-                String name = itemManager.getItemComposition(ri.getId()).getName();
-                // Item actions depend on context; for now use a basic set
-                List<String> actions = List.of("Use", "Drop", "Examine");
-                out.add(new Item(ri.getId(), name != null ? name : "Unknown", ri.getQuantity(), slot, actions));
+                net.runelite.api.ItemComposition comp = itemManager.getItemComposition(ri.getId());
+                String name = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
+                List<String> actions;
+                if (comp != null && comp.getInventoryActions() != null) {
+                    List<String> a = new ArrayList<>();
+                    for (String act : comp.getInventoryActions()) {
+                        if (act != null) a.add(act);
+                    }
+                    actions = a;
+                } else {
+                    actions = List.of();
+                }
+                out.add(new Item(ri.getId(), name, ri.getQuantity(), slot, actions));
             }
         }
         return out;

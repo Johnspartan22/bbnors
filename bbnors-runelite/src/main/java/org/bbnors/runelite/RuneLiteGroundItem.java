@@ -66,8 +66,11 @@ final class RuneLiteGroundItem implements GroundItem {
     public Rect screenBounds() {
         net.runelite.api.coords.LocalPoint lp = tile.getLocalLocation();
         if (lp == null) return null;
+        int plane = tile.getWorldLocation() != null
+                ? tile.getWorldLocation().getPlane()
+                : client.getPlane();
         net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
-                client, lp, client.getPlane());
+                client, lp, plane);
         if (canvas == null) return null;
         // Ground items render as small sprites; approximate with a 16x12 rectangle
         return new Rect(canvas.getX() - 8, canvas.getY() - 6, 16, 12);
