@@ -193,7 +193,7 @@ public class BbnorsPlugin extends Plugin {
             Config engineConfig = Config.defaults(InteractionEngine.schema()
                     .registerAll(ScriptSettings.class));
 
-            engine = InteractionEngine.builder(SystemClock.INSTANCE, backend)
+            engine = InteractionEngine.builder(SystemClock.withSpinTail(0), backend)
                     .camera(gameClient.camera())
                     .initialMouse(new Vec2(origin.x + 380, origin.y + 250))
                     .config(engineConfig)
