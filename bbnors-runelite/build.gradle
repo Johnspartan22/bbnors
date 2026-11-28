@@ -4,9 +4,9 @@ repositories {
     maven { url 'https://repo.runelite.net' }
 }
 
-// RuneLite version — update to match your installed RuneLite.
-// Find it at: https://github.com/runelite/runelite/releases
-def runeliteVersion = '1.10.44'
+// RuneLite version — 'latest.release' auto-resolves to the newest stable release.
+// See: https://github.com/runelite/plugin-hub#readme
+def runeliteVersion = 'latest.release'
 
 dependencies {
     api project(':bbnors-api')

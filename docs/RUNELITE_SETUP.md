@@ -119,7 +119,7 @@ repositories {
     mavenCentral()
 }
 
-val runeLiteVersion = "1.10.44"   // ← keep in sync with bbnors-runelite/build.gradle
+val runeLiteVersion = "latest.release"   // ← auto-resolves to newest stable RuneLite
 val bbnorsDir = "../bbnors"   // ← adjust if your bbnors checkout is elsewhere
 
 java {

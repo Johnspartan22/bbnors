@@ -14,7 +14,7 @@
 
 param(
     [string]$InstallDir = "$HOME",
-    [string]$RuneLiteVersion = "1.10.44",
+    [string]$RuneLiteVersion = "latest.release",
     [switch]$SkipRun
 )
 

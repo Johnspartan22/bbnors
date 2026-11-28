@@ -94,7 +94,7 @@ repositories {
     mavenCentral()
 }
 
-val runeLiteVersion = "1.10.44"
+val runeLiteVersion = "latest.release"
 val bbnorsDir = "../bbnors"   // ← change this if bbnors is in a different folder
 
 java {
