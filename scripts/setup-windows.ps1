@@ -1,18 +1,14 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    bbnors Windows setup script — installs and configures everything automatically.
+    bbnors Windows setup script - installs and configures everything automatically.
 
 .DESCRIPTION
     Run this in PowerShell to set up bbnors + RuneLite adapter from scratch.
     Safe to re-run: skips steps that are already done, picks up where it left off.
 
 .EXAMPLE
-    # First time (from any folder):
     Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
-    .\setup-windows.ps1
-
-    # Re-run after a failure or update:
     .\setup-windows.ps1
 #>
 
@@ -61,7 +57,7 @@ $script:stepsFailed = 0
 
 # ── Step 1: Check Java 21 ───────────────────────────────────────────────────
 
-Write-Step "Step 1/9 — Checking Java 21"
+Write-Step "Step 1/9 - Checking Java 21"
 
 $javaOk = $false
 if (Test-Command "java") {
@@ -88,21 +84,24 @@ else {
 
 if (-not $javaOk) {
     # Check if JDK 21 is installed but not on PATH
-    $adoptiumPath = "C:\Program Files\Eclipse Adoptium"
+    $adoptiumPath = 'C:\Program Files\Eclipse Adoptium'
     if (Test-Path $adoptiumPath) {
         $jdk21 = Get-ChildItem $adoptiumPath -Directory | Where-Object { $_.Name -match "jdk-21" } | Select-Object -First 1
         if ($jdk21) {
+            $jdkHome = $jdk21.FullName
+            $jdkBin = Join-Path $jdkHome 'bin'
             Write-Info ""
-            Write-Info "Found JDK 21 at $($jdk21.FullName) but it's not on your PATH."
+            Write-Info "Found JDK 21 at $jdkHome but it is not on your PATH."
             Write-Info "Fixing JAVA_HOME and PATH now..."
-            [System.Environment]::SetEnvironmentVariable("JAVA_HOME", $jdk21.FullName, "User")
+            [System.Environment]::SetEnvironmentVariable("JAVA_HOME", $jdkHome, "User")
             $currentPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
-            if ($currentPath -notlike "*$($jdk21.FullName)\bin*") {
-                [System.Environment]::SetEnvironmentVariable("Path", "$currentPath;$($jdk21.FullName)\bin", "User")
+            if ($currentPath -notlike "*$jdkBin*") {
+                $newPath = $currentPath + ';' + $jdkBin
+                [System.Environment]::SetEnvironmentVariable("Path", $newPath, "User")
             }
             # Update current session
-            $env:JAVA_HOME = $jdk21.FullName
-            $env:Path = "$env:Path;$($jdk21.FullName)\bin"
+            $env:JAVA_HOME = $jdkHome
+            $env:Path = $env:Path + ';' + $jdkBin
 
             # Re-check
             $javaVer = & java -version 2>&1 | Select-Object -First 1
@@ -123,30 +122,32 @@ if (-not $javaOk) {
 
 # Also check JAVA_HOME
 if ($env:JAVA_HOME) {
-    if (Test-Path "$env:JAVA_HOME\bin\java.exe") {
+    $javaExe = Join-Path $env:JAVA_HOME 'bin\java.exe'
+    if (Test-Path $javaExe) {
         Write-Ok "JAVA_HOME is set: $env:JAVA_HOME"
     }
     else {
-        Write-Fail "JAVA_HOME is set to '$env:JAVA_HOME' but java.exe not found there"
+        Write-Fail "JAVA_HOME is set but java.exe not found there"
         Write-Info "Fix: Set JAVA_HOME to the JDK root folder (not the bin subfolder)"
     }
 }
 else {
     Write-Info "JAVA_HOME not set (may cause Gradle issues). Trying to set it..."
-    $adoptiumPath = "C:\Program Files\Eclipse Adoptium"
+    $adoptiumPath = 'C:\Program Files\Eclipse Adoptium'
     if (Test-Path $adoptiumPath) {
         $jdk21 = Get-ChildItem $adoptiumPath -Directory | Where-Object { $_.Name -match "jdk-21" } | Select-Object -First 1
         if ($jdk21) {
-            [System.Environment]::SetEnvironmentVariable("JAVA_HOME", $jdk21.FullName, "User")
-            $env:JAVA_HOME = $jdk21.FullName
-            Write-Ok "Set JAVA_HOME to $($jdk21.FullName)"
+            $jdkHome = $jdk21.FullName
+            [System.Environment]::SetEnvironmentVariable("JAVA_HOME", $jdkHome, "User")
+            $env:JAVA_HOME = $jdkHome
+            Write-Ok "Set JAVA_HOME to $jdkHome"
         }
     }
 }
 
 # ── Step 2: Check Git ────────────────────────────────────────────────────────
 
-Write-Step "Step 2/9 — Checking Git"
+Write-Step "Step 2/9 - Checking Git"
 
 if (Test-Command "git") {
     $gitVer = & git --version 2>&1
@@ -165,13 +166,12 @@ else {
 
 # ── Step 3: Clone bbnors ─────────────────────────────────────────────────────
 
-Write-Step "Step 3/9 — Getting bbnors source code"
+Write-Step "Step 3/9 - Getting bbnors source code"
 
 $bbnorsDir = Join-Path $InstallDir "bbnors"
 
 if (Test-Path (Join-Path $bbnorsDir ".git")) {
     Write-Skip "bbnors already cloned at $bbnorsDir"
-    # Pull latest changes
     Write-Info "Pulling latest changes..."
     Push-Location $bbnorsDir
     $pulled = Invoke-Checked "git pull" { git pull --ff-only 2>&1 | Out-Host }
@@ -196,18 +196,19 @@ else {
 
 # ── Step 4: Build bbnors JARs ────────────────────────────────────────────────
 
-Write-Step "Step 4/9 — Building bbnors JARs"
+Write-Step "Step 4/9 - Building bbnors JARs"
 
-$requiredJars = @(
-    "bbnors-core\build\libs\bbnors-core-0.1.0-SNAPSHOT.jar",
-    "bbnors-motion\build\libs\bbnors-motion-0.1.0-SNAPSHOT.jar",
-    "bbnors-engine\build\libs\bbnors-engine-0.1.0-SNAPSHOT.jar",
-    "bbnors-api\build\libs\bbnors-api-0.1.0-SNAPSHOT.jar"
+$jarNames = @(
+    'bbnors-core-0.1.0-SNAPSHOT.jar',
+    'bbnors-motion-0.1.0-SNAPSHOT.jar',
+    'bbnors-engine-0.1.0-SNAPSHOT.jar',
+    'bbnors-api-0.1.0-SNAPSHOT.jar'
 )
+$jarModules = @('bbnors-core', 'bbnors-motion', 'bbnors-engine', 'bbnors-api')
 
 $allJarsExist = $true
-foreach ($jar in $requiredJars) {
-    $jarPath = Join-Path $bbnorsDir $jar
+foreach ($i in 0..3) {
+    $jarPath = Join-Path $bbnorsDir (Join-Path $jarModules[$i] (Join-Path 'build' (Join-Path 'libs' $jarNames[$i])))
     if (-not (Test-Path $jarPath)) {
         $allJarsExist = $false
         break
@@ -216,8 +217,7 @@ foreach ($jar in $requiredJars) {
 
 if ($allJarsExist) {
     Write-Skip "All 4 bbnors JARs already built"
-    foreach ($jar in $requiredJars) {
-        $name = Split-Path $jar -Leaf
+    foreach ($name in $jarNames) {
         Write-Info "  Found: $name"
     }
     $script:stepsSkipped++
@@ -238,14 +238,15 @@ else {
 
     # Verify all JARs were created
     $missing = @()
-    foreach ($jar in $requiredJars) {
-        $jarPath = Join-Path $bbnorsDir $jar
+    foreach ($i in 0..3) {
+        $jarPath = Join-Path $bbnorsDir (Join-Path $jarModules[$i] (Join-Path 'build' (Join-Path 'libs' $jarNames[$i])))
         if (-not (Test-Path $jarPath)) {
-            $missing += (Split-Path $jar -Leaf)
+            $missing += $jarNames[$i]
         }
     }
     if ($missing.Count -gt 0) {
-        Write-Fail "Build succeeded but these JARs are missing: $($missing -join ', ')"
+        $missingList = $missing -join ', '
+        Write-Fail "Build succeeded but these JARs are missing: $missingList"
         $script:stepsFailed++
         exit 1
     }
@@ -256,7 +257,7 @@ else {
 
 # ── Step 5: Clone RuneLite example-plugin ────────────────────────────────────
 
-Write-Step "Step 5/9 — Getting RuneLite plugin template"
+Write-Step "Step 5/9 - Getting RuneLite plugin template"
 
 $pluginDir = Join-Path $InstallDir "bbnors-rl-plugin"
 
@@ -279,15 +280,12 @@ else {
 
 # ── Step 6: Write build.gradle.kts ───────────────────────────────────────────
 
-Write-Step "Step 6/9 — Configuring build file"
+Write-Step "Step 6/9 - Configuring build file"
 
 $buildFile = Join-Path $pluginDir "build.gradle.kts"
 
-# Calculate relative path from plugin dir to bbnors dir
-# Both are under $InstallDir, so it's always ../bbnors
-$relativeBbnors = "../bbnors"
-
-$buildContent = @"
+# Use single-quoted here-string (no variable expansion) then replace placeholders
+$buildContent = @'
 plugins {
     java
 }
@@ -300,8 +298,8 @@ repositories {
     mavenCentral()
 }
 
-val runeLiteVersion = "$RuneLiteVersion"
-val bbnorsDir = "$relativeBbnors"
+val runeLiteVersion = "%%RUNELITE_VERSION%%"
+val bbnorsDir = "%%BBNORS_DIR%%"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -309,19 +307,19 @@ java {
 }
 
 dependencies {
-    compileOnly("net.runelite:client:`$runeLiteVersion")
+    compileOnly("net.runelite:client:$runeLiteVersion")
     compileOnly("org.projectlombok:lombok:1.18.30")
     annotationProcessor("org.projectlombok:lombok:1.18.30")
 
     implementation(files(
-        "`$bbnorsDir/bbnors-core/build/libs/bbnors-core-0.1.0-SNAPSHOT.jar",
-        "`$bbnorsDir/bbnors-motion/build/libs/bbnors-motion-0.1.0-SNAPSHOT.jar",
-        "`$bbnorsDir/bbnors-engine/build/libs/bbnors-engine-0.1.0-SNAPSHOT.jar",
-        "`$bbnorsDir/bbnors-api/build/libs/bbnors-api-0.1.0-SNAPSHOT.jar"
+        "$bbnorsDir/bbnors-core/build/libs/bbnors-core-0.1.0-SNAPSHOT.jar",
+        "$bbnorsDir/bbnors-motion/build/libs/bbnors-motion-0.1.0-SNAPSHOT.jar",
+        "$bbnorsDir/bbnors-engine/build/libs/bbnors-engine-0.1.0-SNAPSHOT.jar",
+        "$bbnorsDir/bbnors-api/build/libs/bbnors-api-0.1.0-SNAPSHOT.jar"
     ))
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("net.runelite:client:`$runeLiteVersion")
+    testImplementation("net.runelite:client:$runeLiteVersion")
 }
 
 tasks.withType<JavaCompile> {
@@ -337,19 +335,23 @@ tasks.register<JavaExec>("run") {
         "--add-opens=java.base/java.lang=ALL-UNNAMED"
     )
 }
-"@
+'@
 
-# Always overwrite — ensures the build file is correct even after updates
+# Replace placeholders with actual values
+$buildContent = $buildContent -replace '%%RUNELITE_VERSION%%', $RuneLiteVersion
+$buildContent = $buildContent -replace '%%BBNORS_DIR%%', '../bbnors'
+
+# Always overwrite to ensure the build file is correct
 $buildContent | Set-Content -Path $buildFile -Encoding UTF8
 Write-Ok "build.gradle.kts written"
 $script:stepsPassed++
 
 # ── Step 7: Copy adapter source files ────────────────────────────────────────
 
-Write-Step "Step 7/9 — Copying adapter source code"
+Write-Step "Step 7/9 - Copying adapter source code"
 
-$adapterSrc = Join-Path $bbnorsDir "bbnors-runelite\src\main\java\org\bbnors\runelite"
-$pluginSrc  = Join-Path $pluginDir "src\main\java\org\bbnors\runelite"
+$adapterSrc = Join-Path $bbnorsDir 'bbnors-runelite' | Join-Path -ChildPath 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
+$pluginSrc  = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
 
 if (-not (Test-Path $adapterSrc)) {
     Write-Fail "Adapter source not found at $adapterSrc"
@@ -367,20 +369,17 @@ if ($sourceCount -eq 0) {
     exit 1
 }
 
-# Clean old files from the example plugin and copy fresh adapter source
-# Remove everything under src/main/java to get rid of example plugin code
-$mainJavaDir = Join-Path $pluginDir "src\main\java"
+# Clean old example plugin code
+$mainJavaDir = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java'
 if (Test-Path $mainJavaDir) {
-    # Only remove non-bbnors packages (the example plugin's package)
     Get-ChildItem $mainJavaDir -Directory | Where-Object { $_.Name -ne "org" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    # Also remove example plugin if it exists under a different package
-    $exampleDir = Join-Path $mainJavaDir "com"
-    if (Test-Path $exampleDir) { Remove-Item -Recurse -Force $exampleDir }
+    $comDir = Join-Path $mainJavaDir "com"
+    if (Test-Path $comDir) { Remove-Item -Recurse -Force $comDir }
 }
 
 # Create target directory and copy files
 New-Item -ItemType Directory -Path $pluginSrc -Force | Out-Null
-Copy-Item "$adapterSrc\*.java" $pluginSrc -Force
+Copy-Item (Join-Path $adapterSrc '*.java') $pluginSrc -Force
 
 # Verify copy
 $copiedFiles = Get-ChildItem $pluginSrc -Filter "*.java"
@@ -398,12 +397,12 @@ else {
 
 # ── Step 8: Create test launcher ─────────────────────────────────────────────
 
-Write-Step "Step 8/9 — Creating plugin launcher"
+Write-Step "Step 8/9 - Creating plugin launcher"
 
-$launcherDir  = Join-Path $pluginDir "src\test\java\org\bbnors\runelite"
+$launcherDir  = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'test' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
 $launcherFile = Join-Path $launcherDir "BbnorsPluginTest.java"
 
-$launcherContent = @"
+$launcherContent = @'
 package org.bbnors.runelite;
 
 import net.runelite.client.RuneLite;
@@ -415,13 +414,13 @@ public class BbnorsPluginTest {
         RuneLite.main(args);
     }
 }
-"@
+'@
 
 New-Item -ItemType Directory -Path $launcherDir -Force | Out-Null
 $launcherContent | Set-Content -Path $launcherFile -Encoding UTF8
 
 if (Test-Path $launcherFile) {
-    Write-Ok "Launcher created at src\test\java\...\BbnorsPluginTest.java"
+    Write-Ok 'Launcher created: BbnorsPluginTest.java'
     $script:stepsPassed++
 }
 else {
@@ -432,10 +431,10 @@ else {
 
 # ── Step 9: Build the plugin ─────────────────────────────────────────────────
 
-Write-Step "Step 9/9 — Building the RuneLite plugin"
+Write-Step "Step 9/9 - Building the RuneLite plugin"
 
 Push-Location $pluginDir
-$built = Invoke-Checked "Gradle build (first time downloads RuneLite — may take a few minutes)" {
+$built = Invoke-Checked "Gradle build (first time downloads RuneLite - may take a few minutes)" {
     & .\gradlew.bat build 2>&1 | Out-Host
 }
 Pop-Location
@@ -449,7 +448,7 @@ else {
     Write-Host ""
     Write-Fail "Plugin build failed. Common fixes:"
     Write-Info "  - Make sure JAVA_HOME points to JDK 21: $env:JAVA_HOME"
-    Write-Info "  - Try: .\gradlew.bat --refresh-dependencies build"
+    Write-Info "  - Try running: .\gradlew.bat --refresh-dependencies build"
     Write-Info "  - Check the error output above for details"
     Write-Info ""
     Write-Info "You can re-run this script after fixing the issue."
@@ -465,7 +464,11 @@ Write-Host "============================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Steps passed:  $($script:stepsPassed)" -ForegroundColor Green
 Write-Host "  Steps skipped: $($script:stepsSkipped)" -ForegroundColor Yellow
-Write-Host "  Steps failed:  $($script:stepsFailed)" -ForegroundColor $(if ($script:stepsFailed -gt 0) { "Red" } else { "Green" })
+if ($script:stepsFailed -gt 0) {
+    Write-Host "  Steps failed:  $($script:stepsFailed)" -ForegroundColor Red
+} else {
+    Write-Host "  Steps failed:  0" -ForegroundColor Green
+}
 Write-Host ""
 Write-Host "  bbnors:  $bbnorsDir" -ForegroundColor Gray
 Write-Host "  plugin:  $pluginDir" -ForegroundColor Gray
@@ -474,7 +477,7 @@ Write-Host ""
 if (-not $SkipRun) {
     Write-Host "To launch RuneLite with the bbnors plugin:" -ForegroundColor Cyan
     Write-Host ""
-    Write-Host "  cd `"$pluginDir`"" -ForegroundColor White
+    Write-Host "  cd $pluginDir" -ForegroundColor White
     Write-Host "  .\gradlew.bat run" -ForegroundColor White
     Write-Host ""
     Write-Host "Once RuneLite opens:" -ForegroundColor Cyan
