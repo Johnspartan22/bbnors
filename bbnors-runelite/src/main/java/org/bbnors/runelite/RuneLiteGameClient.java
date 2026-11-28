@@ -62,8 +62,7 @@ public final class RuneLiteGameClient implements GameClient {
         this.menuModel = new RuneLiteMenuModel(client);
         this.collisionMap = new RuneLiteCollisionMap(client);
         this.interfaceLayout = new RuneLiteInterfaceLayout(client);
-        // OSRS camera: 2048 units per yaw revolution, pitch range 128-383
-        this.cameraModel = new CameraModel(2048, 128, 383, 1.0);
+        this.cameraModel = new RuneLiteCameraModel(client);
     }
 
     // ------------------------------------------------------------------ session
