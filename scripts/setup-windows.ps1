@@ -364,8 +364,9 @@ tasks.register<JavaExec>("run") {
 $buildContent = $buildContent -replace '%%RUNELITE_VERSION%%', $RuneLiteVersion
 $buildContent = $buildContent -replace '%%BBNORS_DIR%%', '../bbnors'
 
-# Always overwrite to ensure the build file is correct
-$buildContent | Set-Content -Path $buildFile -Encoding UTF8
+# Always overwrite to ensure the build file is correct (UTF-8 without BOM)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($buildFile, $buildContent, $utf8NoBom)
 Write-Ok "build.gradle.kts written"
 $script:stepsPassed++
 
@@ -440,7 +441,9 @@ public class BbnorsPluginTest {
 '@
 
 New-Item -ItemType Directory -Path $launcherDir -Force | Out-Null
-$launcherContent | Set-Content -Path $launcherFile -Encoding UTF8
+# Write UTF-8 WITHOUT BOM — PowerShell 5.1's -Encoding UTF8 adds a BOM that Java rejects
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($launcherFile, $launcherContent, $utf8NoBom)
 
 if (Test-Path $launcherFile) {
     Write-Ok 'Launcher created: BbnorsPluginTest.java'
