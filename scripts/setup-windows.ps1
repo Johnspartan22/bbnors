@@ -393,12 +393,13 @@ if ($sourceCount -eq 0) {
     exit 1
 }
 
-# Clean old example plugin code
-$mainJavaDir = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java'
-if (Test-Path $mainJavaDir) {
-    Get-ChildItem $mainJavaDir -Directory | Where-Object { $_.Name -ne "org" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    $comDir = Join-Path $mainJavaDir "com"
-    if (Test-Path $comDir) { Remove-Item -Recurse -Force $comDir }
+# Clean old example plugin code from both main and test source trees
+foreach ($tree in @('main', 'test')) {
+    $javaDir = Join-Path $pluginDir 'src' | Join-Path -ChildPath $tree | Join-Path -ChildPath 'java'
+    if (Test-Path $javaDir) {
+        $comDir = Join-Path $javaDir 'com'
+        if (Test-Path $comDir) { Remove-Item -Recurse -Force $comDir }
+    }
 }
 
 # Create target directory and copy files
