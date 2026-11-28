@@ -63,7 +63,7 @@ $script:stepsFailed = 0
 
 # ── Step 1: Check Java 21 ───────────────────────────────────────────────────
 
-Write-Step "Step 1/9 - Checking Java 21"
+Write-Step "Step 1/10 - Checking Java 21"
 
 $javaOk = $false
 if (Test-Command "java") {
@@ -157,7 +157,7 @@ else {
 
 # ── Step 2: Check Git ────────────────────────────────────────────────────────
 
-Write-Step "Step 2/9 - Checking Git"
+Write-Step "Step 2/10 - Checking Git"
 
 if (Test-Command "git") {
     $gitVer = & git --version 2>&1
@@ -176,7 +176,7 @@ else {
 
 # ── Step 3: Clone bbnors ─────────────────────────────────────────────────────
 
-Write-Step "Step 3/9 - Getting bbnors source code"
+Write-Step "Step 3/10 - Getting bbnors source code"
 
 $bbnorsDir = Join-Path $InstallDir "bbnors"
 
@@ -210,7 +210,7 @@ else {
 
 # ── Step 4: Build bbnors JARs ────────────────────────────────────────────────
 
-Write-Step "Step 4/9 - Building bbnors JARs"
+Write-Step "Step 4/10 - Building bbnors JARs"
 
 $jarNames = @(
     'bbnors-core-0.1.0-SNAPSHOT.jar',
@@ -273,7 +273,7 @@ else {
 
 # ── Step 5: Clone RuneLite example-plugin ────────────────────────────────────
 
-Write-Step "Step 5/9 - Getting RuneLite plugin template"
+Write-Step "Step 5/10 - Getting RuneLite plugin template"
 
 $pluginDir = Join-Path $InstallDir "bbnors-rl-plugin"
 
@@ -296,7 +296,7 @@ else {
 
 # ── Step 6: Write build.gradle.kts ───────────────────────────────────────────
 
-Write-Step "Step 6/9 - Configuring build file"
+Write-Step "Step 6/10 - Configuring build file"
 
 $buildFile = Join-Path $pluginDir "build.gradle.kts"
 
@@ -311,6 +311,7 @@ if (Test-Path $oldBuildFile) {
 $buildContent = @'
 plugins {
     java
+    id("com.github.johnrengelman.shadow") version "8.1.1"
 }
 
 repositories {
@@ -350,6 +351,11 @@ tasks.withType<JavaCompile> {
     options.release.set(21)
 }
 
+tasks.named<com.github.jrengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
+    archiveClassifier.set("all")
+    // Include bbnors deps, exclude RuneLite (it's compileOnly)
+}
+
 tasks.register<JavaExec>("run") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass.set("org.bbnors.runelite.BbnorsPluginTest")
@@ -372,7 +378,7 @@ $script:stepsPassed++
 
 # ── Step 7: Copy adapter source files ────────────────────────────────────────
 
-Write-Step "Step 7/9 - Copying adapter source code"
+Write-Step "Step 7/10 - Copying adapter source code"
 
 $adapterSrc = Join-Path $bbnorsDir 'bbnors-runelite' | Join-Path -ChildPath 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
 $pluginSrc  = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'main' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
@@ -422,7 +428,7 @@ else {
 
 # ── Step 8: Create test launcher ─────────────────────────────────────────────
 
-Write-Step "Step 8/9 - Creating plugin launcher"
+Write-Step "Step 8/10 - Creating plugin launcher"
 
 $launcherDir  = Join-Path $pluginDir 'src' | Join-Path -ChildPath 'test' | Join-Path -ChildPath 'java' | Join-Path -ChildPath 'org' | Join-Path -ChildPath 'bbnors' | Join-Path -ChildPath 'runelite'
 $launcherFile = Join-Path $launcherDir "BbnorsPluginTest.java"
@@ -458,7 +464,7 @@ else {
 
 # ── Step 9: Build the plugin ─────────────────────────────────────────────────
 
-Write-Step "Step 9/9 - Building the RuneLite plugin"
+Write-Step "Step 9/10 - Building the RuneLite plugin"
 
 Push-Location $pluginDir
 $built = Invoke-Checked "Gradle build (first time downloads RuneLite - may take a few minutes)" {
@@ -482,6 +488,46 @@ else {
     exit 1
 }
 
+# ── Step 10: Install plugin for Jagex Launcher ──────────────────────────────
+
+Write-Step "Step 10/10 - Installing plugin for Jagex Launcher"
+
+# Build the shadow (fat) JAR
+Push-Location $pluginDir
+$shadowBuilt = Invoke-Checked "Building fat JAR (shadowJar)" {
+    & .\gradlew.bat shadowJar 2>&1 | Out-Host
+}
+Pop-Location
+
+if ($shadowBuilt) {
+    # Find the shadow JAR
+    $libsDir = Join-Path $pluginDir 'build' | Join-Path -ChildPath 'libs'
+    $shadowJar = Get-ChildItem $libsDir -Filter "*-all.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+    if ($shadowJar) {
+        # Copy to RuneLite externalmanager folder
+        $extMgrDir = Join-Path $HOME '.runelite' | Join-Path -ChildPath 'externalmanager'
+        New-Item -ItemType Directory -Path $extMgrDir -Force | Out-Null
+
+        Copy-Item $shadowJar.FullName (Join-Path $extMgrDir 'bbnors-plugin.jar') -Force
+        Write-Ok "Installed bbnors-plugin.jar to $extMgrDir"
+        Write-Info "To use with Jagex Launcher:"
+        Write-Info "  1. Open RuneLite (via Jagex Launcher)"
+        Write-Info "  2. Install 'Plugin Sideloader' from the Plugin Hub (wrench icon > Plugin Hub)"
+        Write-Info "  3. Restart RuneLite - bbnors will load automatically"
+        $script:stepsPassed++
+    }
+    else {
+        Write-Fail "Shadow JAR not found in $libsDir"
+        Write-Info "The dev launcher (gradlew run) still works."
+        $script:stepsFailed++
+    }
+}
+else {
+    Write-Fail "Shadow JAR build failed (dev launcher still works)"
+    $script:stepsFailed++
+}
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 Write-Host ""
@@ -502,12 +548,18 @@ Write-Host "  plugin:  $pluginDir" -ForegroundColor Gray
 Write-Host ""
 
 if (-not $SkipRun) {
-    Write-Host "To launch RuneLite with the bbnors plugin:" -ForegroundColor Cyan
+    Write-Host "OPTION A - Dev launcher (direct, no Jagex account needed):" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  cd $pluginDir" -ForegroundColor White
     Write-Host "  .\gradlew.bat run" -ForegroundColor White
     Write-Host ""
-    Write-Host "Once RuneLite opens:" -ForegroundColor Cyan
+    Write-Host "OPTION B - Jagex Launcher (use your Jagex account):" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  1. Open RuneLite via the Jagex Launcher" -ForegroundColor White
+    Write-Host "  2. Install 'Plugin Sideloader' from Plugin Hub" -ForegroundColor White
+    Write-Host "  3. Restart RuneLite - bbnors loads automatically" -ForegroundColor White
+    Write-Host ""
+    Write-Host "Once RuneLite opens (either option):" -ForegroundColor Cyan
     Write-Host "  1. Click the wrench icon (top right)" -ForegroundColor White
     Write-Host "  2. Find 'bbnors' in the plugin list and toggle it ON" -ForegroundColor White
     Write-Host "  3. Log into your OSRS account" -ForegroundColor White
@@ -517,7 +569,7 @@ if (-not $SkipRun) {
     Write-Host "  5. Toggle 'Run Script' ON to start" -ForegroundColor White
     Write-Host ""
 
-    $launch = Read-Host "Launch RuneLite now? (y/n)"
+    $launch = Read-Host "Launch RuneLite now via dev launcher? (y/n)"
     if ($launch -eq 'y' -or $launch -eq 'Y') {
         Write-Host ""
         Write-Host "Launching RuneLite..." -ForegroundColor Cyan
