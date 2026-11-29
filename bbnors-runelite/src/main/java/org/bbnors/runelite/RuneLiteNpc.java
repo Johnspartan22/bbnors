@@ -17,57 +17,69 @@ import java.util.List;
  * (position, animation, health) and the NPC's "composition" (definition data: name, actions,
  * combat level). The composition is static data loaded from the game cache; the instance is
  * the live entity in the game world.
+ *
+ * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
+ * constructed on the client thread (see {@link RuneLiteActor}).
  */
 final class RuneLiteNpc extends RuneLiteActor implements Npc {
 
-    private final NPC npc;
+    private final int cachedId;
+    private final String cachedName;
+    private final List<String> cachedActions;
+    private final boolean cachedValid;
 
     RuneLiteNpc(NPC npc, Client client) {
         super(npc, client);
-        this.npc = npc;
+
+        // Cache everything eagerly — we're on the client thread
+        this.cachedId = npc.getId();
+        this.cachedValid = npc.getIndex() >= 0;
+
+        // Name from composition (may call into obfuscated client)
+        NPCComposition comp = npc.getTransformedComposition();
+        if (comp != null) {
+            String compName = comp.getName();
+            this.cachedName = compName != null ? compName
+                    : (npc.getName() != null ? npc.getName() : "Unknown");
+        } else {
+            String fallback = npc.getName();
+            this.cachedName = fallback != null ? fallback : "Unknown";
+        }
+
+        // Actions from composition
+        if (comp != null) {
+            String[] raw = comp.getActions();
+            if (raw != null) {
+                List<String> out = new ArrayList<>();
+                for (String a : raw) {
+                    if (a != null) out.add(a);
+                }
+                this.cachedActions = Collections.unmodifiableList(out);
+            } else {
+                this.cachedActions = Collections.emptyList();
+            }
+        } else {
+            this.cachedActions = Collections.emptyList();
+        }
     }
 
     @Override
     public int id() {
-        return npc.getId();
+        return cachedId;
     }
 
-    /**
-     * Learning: NPC names come from the composition (cache data). Some NPCs transform
-     * (e.g., a tree becoming a stump) — RuneLite handles this via getTransformedComposition().
-     */
     @Override
     public String name() {
-        NPCComposition comp = npc.getTransformedComposition();
-        if (comp != null) {
-            String name = comp.getName();
-            if (name != null) return name;
-        }
-        String name = npc.getName();
-        return name != null ? name : "Unknown";
+        return cachedName;
     }
 
-    /**
-     * Learning: NPC actions (Attack, Talk-to, Pickpocket, etc.) come from the composition.
-     * The first non-null action is the left-click default. We filter out nulls because
-     * OSRS stores actions in a fixed-size array with null gaps.
-     */
     @Override
     public List<String> actions() {
-        NPCComposition comp = npc.getTransformedComposition();
-        if (comp == null) return Collections.emptyList();
-        String[] raw = comp.getActions();
-        if (raw == null) return Collections.emptyList();
-        List<String> out = new ArrayList<>();
-        for (String a : raw) {
-            if (a != null) out.add(a);
-        }
-        return out;
+        return cachedActions;
     }
 
     @Override
     public boolean valid() {
-        // An NPC is valid if it's still in the loaded NPC list
-        return npc.getIndex() >= 0;
+        return cachedValid;
     }
 }

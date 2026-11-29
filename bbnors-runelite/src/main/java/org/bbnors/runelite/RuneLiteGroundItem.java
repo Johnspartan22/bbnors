@@ -19,36 +19,65 @@ import java.util.List;
  * visible to everyone or only to the player who dropped them, depending on how long ago
  * they were dropped. RuneLite gives us the TileItem (ID, quantity) and the Tile it sits on.
  * We look up the item name from the cache via ItemManager.
+ *
+ * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
+ * constructed on the client thread (during {@link RuneLiteGameClient#snapshot()}).
  */
 final class RuneLiteGroundItem implements GroundItem {
 
-    private final TileItem item;
-    private final net.runelite.api.Tile tile;
-    private final Client client;
-    private final ItemManager itemManager;
+    private final int cachedId;
+    private final String cachedName;
+    private final Tile cachedTile;
+    private final Rect cachedScreenBounds;
+    private final int cachedQuantity;
+    private final boolean cachedValid;
 
     RuneLiteGroundItem(TileItem item, net.runelite.api.Tile tile, Client client, ItemManager itemManager) {
-        this.item = item;
-        this.tile = tile;
-        this.client = client;
-        this.itemManager = itemManager;
+        this.cachedId = item.getId();
+        this.cachedQuantity = item.getQuantity();
+
+        // name from cache
+        ItemComposition comp = itemManager.getItemComposition(item.getId());
+        this.cachedName = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
+
+        // tile — tile.getWorldLocation() may assert client thread
+        WorldPoint wp = tile.getWorldLocation();
+        this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+
+        // screen bounds — eagerly compute from tile position
+        net.runelite.api.coords.LocalPoint lp = tile.getLocalLocation();
+        if (lp != null) {
+            int plane = wp != null ? wp.getPlane() : client.getPlane();
+            net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
+                    client, lp, plane);
+            if (canvas != null) {
+                this.cachedScreenBounds = new org.bbnors.core.geom.Rect(
+                        canvas.getX() - 8, canvas.getY() - 6, 16, 12);
+            } else {
+                this.cachedScreenBounds = null;
+            }
+        } else {
+            this.cachedScreenBounds = null;
+        }
+
+        // valid — check if the item is still on this tile
+        List<TileItem> items = tile.getGroundItems();
+        this.cachedValid = items != null && items.contains(item);
     }
 
     @Override
     public int id() {
-        return item.getId();
+        return cachedId;
     }
 
     @Override
     public String name() {
-        ItemComposition comp = itemManager.getItemComposition(item.getId());
-        return comp != null && comp.getName() != null ? comp.getName() : "Unknown";
+        return cachedName;
     }
 
     @Override
     public Tile tile() {
-        WorldPoint wp = tile.getWorldLocation();
-        return wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+        return cachedTile;
     }
 
     @Override
@@ -56,35 +85,18 @@ final class RuneLiteGroundItem implements GroundItem {
         return List.of("Take", "Examine");
     }
 
-    /**
-     * Learning: Ground items don't have a clickbox like game objects. Their screen position
-     * is derived from the tile they sit on. We use the tile's canvas position and a small
-     * fixed rectangle. In practice, the click area is small because items render as small
-     * sprites on the ground.
-     */
     @Override
     public Rect screenBounds() {
-        net.runelite.api.coords.LocalPoint lp = tile.getLocalLocation();
-        if (lp == null) return null;
-        int plane = tile.getWorldLocation() != null
-                ? tile.getWorldLocation().getPlane()
-                : client.getPlane();
-        net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
-                client, lp, plane);
-        if (canvas == null) return null;
-        // Ground items render as small sprites; approximate with a 16x12 rectangle
-        return new Rect(canvas.getX() - 8, canvas.getY() - 6, 16, 12);
+        return cachedScreenBounds;
     }
 
     @Override
     public int quantity() {
-        return item.getQuantity();
+        return cachedQuantity;
     }
 
     @Override
     public boolean valid() {
-        // Check if the item is still on this tile
-        List<TileItem> items = tile.getGroundItems();
-        return items != null && items.contains(item);
+        return cachedValid;
     }
 }

@@ -28,79 +28,89 @@ import java.util.List;
  * cache. Some objects transform based on game state (e.g., a tree becoming a stump or a door
  * opening), handled by getImpostor().
  *
- * <p><b>Screen bounds:</b> TileObjects provide a "clickbox" — the shape on screen where
- * clicks register. We convert it to a bounding Rect.
+ * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
+ * constructed on the client thread (during {@link RuneLiteGameClient#snapshot()}).
  */
 final class RuneLiteGameObject implements GameObject {
 
-    private final TileObject obj;
-    private final Client client;
+    private final int cachedId;
+    private final String cachedName;
+    private final Tile cachedTile;
+    private final List<String> cachedActions;
+    private final Rect cachedScreenBounds;
 
     RuneLiteGameObject(TileObject obj, Client client) {
-        this.obj = obj;
-        this.client = client;
+        this.cachedId = obj.getId();
+
+        // tile — obj.getWorldLocation() may assert client thread
+        WorldPoint wp = obj.getWorldLocation();
+        this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+
+        // name & actions from composition
+        ObjectComposition comp = client.getObjectDefinition(obj.getId());
+        if (comp != null) {
+            ObjectComposition impostor = comp.getImpostor();
+            // name
+            String resolvedName = null;
+            if (impostor != null) {
+                String iName = impostor.getName();
+                if (iName != null && !iName.equals("null")) resolvedName = iName;
+            }
+            if (resolvedName == null) {
+                String cName = comp.getName();
+                if (cName != null && !cName.equals("null")) resolvedName = cName;
+            }
+            this.cachedName = resolvedName != null ? resolvedName : "Unknown";
+
+            // actions
+            String[] raw = impostor != null ? impostor.getActions() : comp.getActions();
+            if (raw != null) {
+                List<String> out = new ArrayList<>();
+                for (String a : raw) {
+                    if (a != null) out.add(a);
+                }
+                this.cachedActions = Collections.unmodifiableList(out);
+            } else {
+                this.cachedActions = Collections.emptyList();
+            }
+        } else {
+            this.cachedName = "Unknown";
+            this.cachedActions = Collections.emptyList();
+        }
+
+        // screen bounds — obj.getClickbox() may assert client thread
+        Shape clickbox = obj.getClickbox();
+        if (clickbox != null) {
+            java.awt.Rectangle r = clickbox.getBounds();
+            this.cachedScreenBounds = new Rect(r.x, r.y, r.width, r.height);
+        } else {
+            this.cachedScreenBounds = null;
+        }
     }
 
     @Override
     public int id() {
-        return obj.getId();
+        return cachedId;
     }
 
-    /**
-     * Learning: Object names come from ObjectComposition. Some objects are "impostors" —
-     * their appearance changes based on varbits (e.g., a farming patch showing different
-     * crops). getImpostorIds() and getImpostor() handle these transformations.
-     */
     @Override
     public String name() {
-        ObjectComposition comp = client.getObjectDefinition(obj.getId());
-        if (comp != null) {
-            ObjectComposition impostor = comp.getImpostor();
-            if (impostor != null) {
-                String name = impostor.getName();
-                if (name != null && !name.equals("null")) return name;
-            }
-            String name = comp.getName();
-            if (name != null && !name.equals("null")) return name;
-        }
-        return "Unknown";
+        return cachedName;
     }
 
     @Override
     public Tile tile() {
-        WorldPoint wp = obj.getWorldLocation();
-        return wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+        return cachedTile;
     }
 
-    /**
-     * Learning: Object actions (Chop down, Mine, Open, etc.) come from the composition,
-     * same pattern as NPC actions — a fixed-size array with null gaps for unused slots.
-     */
     @Override
     public List<String> actions() {
-        ObjectComposition comp = client.getObjectDefinition(obj.getId());
-        if (comp == null) return Collections.emptyList();
-        ObjectComposition impostor = comp.getImpostor();
-        String[] raw = impostor != null ? impostor.getActions() : comp.getActions();
-        if (raw == null) return Collections.emptyList();
-        List<String> out = new ArrayList<>();
-        for (String a : raw) {
-            if (a != null) out.add(a);
-        }
-        return out;
+        return cachedActions;
     }
 
-    /**
-     * Learning: The clickbox is the precise on-screen area where clicks on this object
-     * register. It follows the object's 3D model projected onto the screen. We use its
-     * bounding rectangle for the mouse engine.
-     */
     @Override
     public Rect screenBounds() {
-        Shape clickbox = obj.getClickbox();
-        if (clickbox == null) return null;
-        java.awt.Rectangle r = clickbox.getBounds();
-        return new Rect(r.x, r.y, r.width, r.height);
+        return cachedScreenBounds;
     }
 
     @Override

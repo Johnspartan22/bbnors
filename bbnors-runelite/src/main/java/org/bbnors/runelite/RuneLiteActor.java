@@ -20,68 +20,82 @@ import java.util.List;
  * <p><b>Screen bounds:</b> RuneLite gives us a convex hull (java.awt.Shape) for each actor's
  * on-screen appearance. We convert it to an axis-aligned bounding box (Rect) because that's
  * what bbnors's mouse engine needs for click targeting.
+ *
+ * <p><b>Thread safety:</b> All RuneLite Actor getters ({@code getWorldLocation()},
+ * {@code getAnimation()}, {@code getConvexHull()}, etc.) assert they must be called on the
+ * client thread. This class eagerly caches ALL data at construction time, so it <b>must only
+ * be constructed on the client thread</b> (e.g. during {@code snapshot()} in
+ * {@link RuneLiteGameClient}). Once constructed, all getters return cached data and are safe
+ * to call from any thread.
  */
 abstract class RuneLiteActor implements org.bbnors.api.model.Actor {
 
+    // Keep a reference for subclasses that need the raw actor (e.g. for identity checks)
     final Actor actor;
-    final Client client;
 
+    // ---- eagerly cached at construction time (on the client thread) ----
+    private final Tile cachedTile;
+    private final int cachedAnimation;
+    private final boolean cachedMoving;
+    private final double cachedHealth;
+    private final Rect cachedScreenBounds;
+
+    /**
+     * Eagerly reads all data from the RuneLite Actor. <b>Must be called on the client
+     * thread</b> — every getter here touches obfuscated client state that asserts the
+     * calling thread.
+     */
     RuneLiteActor(Actor actor, Client client) {
         this.actor = actor;
-        this.client = client;
+
+        // tile — actor.getWorldLocation() asserts client thread
+        WorldPoint wp = actor.getWorldLocation();
+        this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+
+        // animation
+        this.cachedAnimation = actor.getAnimation();
+
+        // moving — compare pose vs idle pose animation
+        this.cachedMoving = actor.getPoseAnimation() != actor.getIdlePoseAnimation();
+
+        // health
+        int ratio = actor.getHealthRatio();
+        int scale = actor.getHealthScale();
+        this.cachedHealth = (ratio == -1 || scale <= 0) ? -1 : (double) ratio / scale;
+
+        // screen bounds — actor.getConvexHull() may also assert client thread
+        Shape hull = actor.getConvexHull();
+        if (hull != null) {
+            java.awt.Rectangle r = hull.getBounds();
+            this.cachedScreenBounds = new Rect(r.x, r.y, r.width, r.height);
+        } else {
+            this.cachedScreenBounds = null;
+        }
     }
 
     @Override
     public Tile tile() {
-        WorldPoint wp = actor.getWorldLocation();
-        return wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+        return cachedTile;
     }
 
-    /**
-     * Learning: Animation IDs in OSRS are numeric. -1 means idle. The animation changes
-     * when the character performs an action (chopping, fighting, etc.). Scripts use this
-     * to detect when an action has started or ended.
-     */
     @Override
     public int animation() {
-        return actor.getAnimation();
+        return cachedAnimation;
     }
 
-    /**
-     * Learning: RuneLite doesn't have a simple isMoving() on Actor. We check the path length
-     * — if the actor has remaining path tiles, they're walking.
-     */
     @Override
     public boolean moving() {
-        // Actor has getPathLength() in some RuneLite versions; fallback to pose animation
-        return actor.getPoseAnimation() != actor.getIdlePoseAnimation();
+        return cachedMoving;
     }
 
-    /**
-     * Learning: Health in OSRS is shown as a ratio (health bar). RuneLite gives us
-     * getHealthRatio() (0-30 by default) and getHealthScale() to normalize it.
-     * Returns -1 if health isn't visible (not in combat).
-     */
     @Override
     public double health() {
-        int ratio = actor.getHealthRatio();
-        int scale = actor.getHealthScale();
-        if (ratio == -1 || scale <= 0) return -1;
-        return (double) ratio / scale;
+        return cachedHealth;
     }
 
-    /**
-     * Learning: We convert RuneLite's convex hull to an axis-aligned bounding box.
-     * The convex hull is the tight outline of the actor's model on screen. Using its
-     * bounding box is good enough for click targeting — the mouse engine will aim
-     * within this rectangle.
-     */
     @Override
     public Rect screenBounds() {
-        Shape hull = actor.getConvexHull();
-        if (hull == null) return null;
-        java.awt.Rectangle r = hull.getBounds();
-        return new Rect(r.x, r.y, r.width, r.height);
+        return cachedScreenBounds;
     }
 
     @Override

@@ -12,35 +12,39 @@ import java.util.List;
  * <p><b>Learning notes:</b> Players are simpler than NPCs — they don't have composition data.
  * Their name comes directly from the player object. Actions on other players are context-
  * dependent (Trade, Follow, Report in most cases).
+ *
+ * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
+ * constructed on the client thread (see {@link RuneLiteActor}).
  */
 final class RuneLitePlayer extends RuneLiteActor implements Player {
 
-    private final net.runelite.api.Player player;
+    private final int cachedId;
+    private final String cachedName;
+    private final List<String> cachedActions;
 
     RuneLitePlayer(net.runelite.api.Player player, Client client) {
         super(player, client);
-        this.player = player;
+
+        // Cache everything eagerly — we're on the client thread
+        this.cachedId = player.getId();
+        String name = player.getName();
+        this.cachedName = name != null ? name : "Unknown";
+        boolean isLocal = client.getLocalPlayer() == player;
+        this.cachedActions = isLocal ? List.of() : List.of("Trade with", "Follow", "Report");
     }
 
     @Override
     public int id() {
-        // Players don't have a game-cache ID like NPCs; use the player index in the list
-        return player.getId();
+        return cachedId;
     }
 
     @Override
     public String name() {
-        String name = player.getName();
-        return name != null ? name : "Unknown";
+        return cachedName;
     }
 
-    /**
-     * Learning: Player interactions are limited compared to NPCs. For the local player,
-     * there are no right-click actions. For other players: Trade, Follow, Report.
-     */
     @Override
     public List<String> actions() {
-        boolean isLocal = client.getLocalPlayer() == player;
-        return isLocal ? List.of() : List.of("Trade with", "Follow", "Report");
+        return cachedActions;
     }
 }
