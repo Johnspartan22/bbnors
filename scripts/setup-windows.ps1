@@ -482,44 +482,32 @@ else {
     exit 1
 }
 
-# ── Step 10: Install plugin for Jagex Launcher ──────────────────────────────
+# ── Step 10: Check Jagex Account credentials ────────────────────────────────
 
-Write-Step "Step 10/10 - Installing plugin for Jagex Launcher"
+Write-Step "Step 10/10 - Checking Jagex Account credentials"
 
-# Copy the plugin JAR + all bbnors dependency JARs to RuneLite's externalmanager folder
-$extMgrDir = Join-Path $HOME '.runelite' | Join-Path -ChildPath 'externalmanager'
-New-Item -ItemType Directory -Path $extMgrDir -Force | Out-Null
+# If the user has a Jagex Account, they need credentials.properties to log in
+# via the dev launcher.  See: https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts
+$credFile = Join-Path $HOME '.runelite' | Join-Path -ChildPath 'credentials.properties'
 
-$pluginLibsDir = Join-Path $pluginDir 'build' | Join-Path -ChildPath 'libs'
-$pluginJar = Get-ChildItem $pluginLibsDir -Filter "*.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
-
-if ($pluginJar) {
-    # Copy the plugin JAR
-    Copy-Item $pluginJar.FullName (Join-Path $extMgrDir 'bbnors-plugin.jar') -Force
-    $copiedCount = 1
-
-    # Copy all bbnors dependency JARs
-    $bbnorsModules = @('bbnors-core', 'bbnors-motion', 'bbnors-engine', 'bbnors-api')
-    foreach ($mod in $bbnorsModules) {
-        $modLibs = Join-Path $bbnorsDir $mod | Join-Path -ChildPath 'build' | Join-Path -ChildPath 'libs'
-        $modJar = Get-ChildItem $modLibs -Filter "*.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($modJar) {
-            Copy-Item $modJar.FullName (Join-Path $extMgrDir $modJar.Name) -Force
-            $copiedCount++
-        }
-    }
-
-    Write-Ok "Installed $copiedCount JARs to $extMgrDir"
-    Write-Info "To use with Jagex Launcher:"
-    Write-Info "  1. Open RuneLite (via Jagex Launcher)"
-    Write-Info "  2. Install 'Plugin Sideloader' from the Plugin Hub (wrench icon > Plugin Hub)"
-    Write-Info "  3. Restart RuneLite - bbnors will load automatically"
+if (Test-Path $credFile) {
+    Write-Ok "Jagex credentials found at $credFile"
+    Write-Info "The dev launcher (gradlew run) will be able to log in with your Jagex Account."
     $script:stepsPassed++
 }
 else {
-    Write-Fail "Plugin JAR not found in $pluginLibsDir"
-    Write-Info "The dev launcher (gradlew run) still works."
-    $script:stepsFailed++
+    Write-Skip "No credentials.properties found (needed for Jagex Account login)"
+    Write-Info ""
+    Write-Info "If you use a Jagex Account, do this ONE-TIME setup:"
+    Write-Info "  1. Open 'RuneLite (configure)' from the Windows Start menu"
+    Write-Info "  2. In 'Client arguments', add:  --insecure-write-credentials"
+    Write-Info "  3. Click Save"
+    Write-Info "  4. Launch RuneLite once via the Jagex Launcher"
+    Write-Info "     -> RuneLite saves your session to .runelite\credentials.properties"
+    Write-Info "  5. Now 'gradlew run' can log in with your Jagex Account!"
+    Write-Info ""
+    Write-Info "See: https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts"
+    $script:stepsSkipped++
 }
 
 # ── Summary ──────────────────────────────────────────────────────────────────
@@ -542,18 +530,24 @@ Write-Host "  plugin:  $pluginDir" -ForegroundColor Gray
 Write-Host ""
 
 if (-not $SkipRun) {
-    Write-Host "OPTION A - Dev launcher (direct, no Jagex account needed):" -ForegroundColor Cyan
+    Write-Host "HOW TO RUN bbnors:" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  cd $pluginDir" -ForegroundColor White
     Write-Host "  .\gradlew.bat run" -ForegroundColor White
     Write-Host ""
-    Write-Host "OPTION B - Jagex Launcher (use your Jagex account):" -ForegroundColor Cyan
+    Write-Host "JAGEX ACCOUNT LOGIN (one-time setup):" -ForegroundColor Cyan
     Write-Host ""
-    Write-Host "  1. Open RuneLite via the Jagex Launcher" -ForegroundColor White
-    Write-Host "  2. Install 'Plugin Sideloader' from Plugin Hub" -ForegroundColor White
-    Write-Host "  3. Restart RuneLite - bbnors loads automatically" -ForegroundColor White
+    Write-Host "  If you have a Jagex Account, you need credentials for the dev launcher:" -ForegroundColor White
+    Write-Host "  1. Open 'RuneLite (configure)' from the Start menu" -ForegroundColor White
+    Write-Host "  2. Add  --insecure-write-credentials  to Client arguments" -ForegroundColor White
+    Write-Host "  3. Click Save" -ForegroundColor White
+    Write-Host "  4. Launch RuneLite once via the Jagex Launcher" -ForegroundColor White
+    Write-Host "  5. Close RuneLite - credentials are now saved" -ForegroundColor White
+    Write-Host "  6. Now 'gradlew run' can log in with your Jagex Account!" -ForegroundColor White
     Write-Host ""
-    Write-Host "Once RuneLite opens (either option):" -ForegroundColor Cyan
+    Write-Host "  Guide: https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "Once RuneLite opens:" -ForegroundColor Cyan
     Write-Host "  1. Click the wrench icon (top right)" -ForegroundColor White
     Write-Host "  2. Find 'bbnors' in the plugin list and toggle it ON" -ForegroundColor White
     Write-Host "  3. Log into your OSRS account" -ForegroundColor White
