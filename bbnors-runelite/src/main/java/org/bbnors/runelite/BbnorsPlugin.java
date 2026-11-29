@@ -201,7 +201,7 @@ public class BbnorsPlugin extends Plugin {
                 ScriptRunner.State state = runner.state();
                 if (state == ScriptRunner.State.RUNNING) {
                     panel.updateRunnerStats(runner.loops(), runner.errors(), runner.meanLoopMillis());
-                } else if (state == ScriptRunner.State.FAILED || state == ScriptRunner.State.FINISHED) {
+                } else if (state == ScriptRunner.State.FAILED || state == ScriptRunner.State.STOPPED) {
                     // Script ended on its own — update the panel
                     panel.setActiveScript(activeScriptId, state);
                 }

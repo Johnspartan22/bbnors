@@ -125,7 +125,7 @@ public final class BbnorsPanel extends PluginPanel {
     }
 
     /** Update the status of the running script (loops, errors). */
-    public void updateRunnerStats(int loops, int errors, double avgLoopMs) {
+    public void updateRunnerStats(long loops, long errors, double avgLoopMs) {
         if (activeScriptId == null) return;
         SwingUtilities.invokeLater(() -> {
             ScriptRow row = rows.get(activeScriptId);
@@ -246,8 +246,8 @@ public final class BbnorsPanel extends PluginPanel {
             }
         }
 
-        void updateStats(int loops, int errors, double avgLoopMs) {
-            statsLabel.setText(String.format("loops=%d  errors=%d  avg=%.0fms", loops, errors, avgLoopMs));
+        void updateStats(long loops, long errors, double avgLoopMs) {
+            statsLabel.setText(String.format("loops=%d  errors=%d  avg=%.0fms", (int) loops, (int) errors, avgLoopMs));
         }
 
         private void styleButton(boolean isStop) {
