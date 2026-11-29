@@ -40,10 +40,12 @@ import java.util.Optional;
  * thin — it asks for snapshots of game state and doesn't care how they're obtained.
  *
  * <p><b>Thread safety:</b> Most RuneLite client getters are safe to call from any thread for
- * reads, but values can change between calls. Some methods (notably {@code ItemManager} lookups
- * when {@code -ea} is enabled) assert the client thread — callers that read item data from a
- * script thread may see assertion errors. The bbnors {@code GameState} wrapper caches per tick,
- * so we don't need our own caching here — just null-safe reads.
+ * reads, but values can change between calls. Some methods — notably
+ * {@code client.getItemContainer()} and {@code client.getWidget()} — assert they must be called
+ * on the client thread. To avoid {@code AssertionError} from the script daemon thread, container
+ * and widget data is pre-fetched during {@link #snapshot()} (called from {@code onGameTick()} on
+ * the client thread) and stored in volatile fields. The accessor methods return this cached data,
+ * which is safe to read from any thread.
  *
  * <p><b>What's here vs what's missing:</b> This covers the core contract (entities, containers,
  * basic interface, collision, camera). Extensions like skills, prayer, and chat are future work
@@ -57,6 +59,12 @@ public final class RuneLiteGameClient implements GameClient {
     private final RuneLiteCollisionMap collisionMap;
     private final RuneLiteInterfaceLayout interfaceLayout;
     private final CameraModel cameraModel;
+
+    // ---- client-thread snapshot fields (written by snapshot(), read by any thread) ----
+    private volatile List<Item> snapshotInventory = Collections.emptyList();
+    private volatile List<Item> snapshotEquipment = Collections.emptyList();
+    private volatile List<Item> snapshotBank = Collections.emptyList();
+    private volatile boolean snapshotBankOpen = false;
 
     public RuneLiteGameClient(Client client, ItemManager itemManager) {
         this.client = client;
@@ -218,16 +226,41 @@ public final class RuneLiteGameClient implements GameClient {
         return out;
     }
 
+    // ------------------------------------------------------------------ client-thread snapshot
+
+    /**
+     * Pre-fetches all client-thread-only data. <b>Must be called on the client thread</b>
+     * (e.g. from {@code onGameTick()}). The data is stored in volatile fields and served
+     * to the script daemon thread by the accessor methods below.
+     *
+     * <p>This avoids the {@code AssertionError: must be called on client thread} that occurs
+     * when {@code client.getItemContainer()} or {@code client.getWidget()} are called from
+     * the script's daemon thread.
+     */
+    @SuppressWarnings("deprecation")
+    public void snapshot() {
+        snapshotInventory = containerToItems(InventoryID.INVENTORY);
+        snapshotEquipment = containerToItems(InventoryID.EQUIPMENT);
+
+        // Bank widget check — client.getWidget() also asserts client thread
+        Widget bankWidget = client.getWidget(ComponentID.BANK_CONTAINER);
+        snapshotBankOpen = bankWidget != null && !bankWidget.isHidden();
+        if (snapshotBankOpen) {
+            snapshotBank = containerToItems(InventoryID.BANK);
+        } else {
+            snapshotBank = Collections.emptyList();
+        }
+    }
+
     // ------------------------------------------------------------------ containers
 
     /**
-     * Learning: OSRS containers (inventory, bank, equipment) are identified by InventoryID.
-     * RuneLite gives us the raw item arrays. We convert to bbnors Items with names looked up
-     * through ItemManager.
+     * Returns the inventory snapshot taken on the last game tick.
+     * Safe to call from any thread.
      */
     @Override
     public List<Item> inventory() {
-        return containerToItems(InventoryID.INVENTORY);
+        return snapshotInventory;
     }
 
     @Override
@@ -235,24 +268,31 @@ public final class RuneLiteGameClient implements GameClient {
         return 28;
     }
 
+    /**
+     * Returns the equipment snapshot taken on the last game tick.
+     * Safe to call from any thread.
+     */
     @Override
     public List<Item> equipment() {
-        return containerToItems(InventoryID.EQUIPMENT);
+        return snapshotEquipment;
     }
 
     /**
-     * Learning: The bank is open when its top-level widget is visible. Widget group 12 is
-     * the bank interface in OSRS's widget system. ComponentID replaces the deprecated WidgetInfo.
+     * Returns whether the bank was open on the last game tick.
+     * Safe to call from any thread.
      */
     @Override
     public boolean bankOpen() {
-        Widget bankWidget = client.getWidget(ComponentID.BANK_CONTAINER);
-        return bankWidget != null && !bankWidget.isHidden();
+        return snapshotBankOpen;
     }
 
+    /**
+     * Returns the bank contents snapshot taken on the last game tick.
+     * Safe to call from any thread.
+     */
     @Override
     public List<Item> bank() {
-        return containerToItems(InventoryID.BANK);
+        return snapshotBank;
     }
 
     // InventoryID enum is deprecated but its raw int values aren't published in the javadoc.

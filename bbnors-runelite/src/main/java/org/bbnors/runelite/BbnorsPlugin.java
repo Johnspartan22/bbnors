@@ -156,6 +156,11 @@ public class BbnorsPlugin extends Plugin {
         if (currentTick != lastTick) {
             lastTick = currentTick;
 
+            // Snapshot client-thread-only data (inventory, equipment, bank) so the
+            // script daemon thread can read them without triggering AssertionError.
+            // This MUST run before anything that reads container data this tick.
+            gameClient.snapshot();
+
             // Run the adapter diagnostic every 10 ticks (~6 seconds) if enabled
             if (config.diagnostic() && currentTick % 10 == 0) {
                 AdapterDiagnostic.run(gameClient);
