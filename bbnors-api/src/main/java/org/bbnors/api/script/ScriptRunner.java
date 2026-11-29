@@ -93,7 +93,16 @@ public final class ScriptRunner {
     /** Starts the script on its own thread. */
     public synchronized void start() {
         if (state.get() != State.CREATED) throw new IllegalStateException("already started");
-        thread = Thread.ofPlatform().name("script-" + script.name()).daemon(true).start(() -> runInline(Integer.MAX_VALUE));
+        thread = Thread.ofPlatform().name("script-" + script.name()).daemon(true).start(() -> {
+            try {
+                runInline(Integer.MAX_VALUE);
+            } catch (Throwable t) {
+                failure = t;
+                LOG.error("Script thread crashed: " + t.getClass().getName() + ": " + t.getMessage(), t);
+                t.printStackTrace();
+                finish(State.FAILED);
+            }
+        });
     }
 
     /** Requests stop; in-flight input operations are cancelled immediately. */
@@ -143,7 +152,12 @@ public final class ScriptRunner {
             failure = e;
             LOG.error(script.name() + ".onStart failed", e);
             return finish(State.FAILED);
+        } catch (Throwable t) {
+            failure = t;
+            LOG.error(script.name() + ".onStart crashed: " + t.getClass().getName() + ": " + t.getMessage(), t);
+            return finish(State.FAILED);
         }
+        LOG.info(script.name() + " entering loop");
         int consecutive = 0;
         for (int i = 0; i < maxLoops && !stopRequested; i++) {
             if (paused) {
@@ -167,6 +181,14 @@ public final class ScriptRunner {
                     return finish(State.FAILED);
                 }
                 delay = backoffMs;
+            } catch (Throwable t) {
+                // Catch Errors (AssertionError, LinkageError, etc.) that would otherwise kill the thread silently
+                errors++;
+                consecutive++;
+                failure = t;
+                LOG.error(script.name() + " loop crashed: " + t.getClass().getName() + ": " + t.getMessage(), t);
+                t.printStackTrace();
+                return finish(State.FAILED);
             }
             long dt = System.nanoTime() - t0;
             loops++;

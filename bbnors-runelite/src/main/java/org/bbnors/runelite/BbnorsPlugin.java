@@ -230,10 +230,15 @@ public class BbnorsPlugin extends Plugin {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                System.out.println("[bbnors] Stopped script: " + activeScriptId
-                        + " (loops=" + runner.loops()
-                        + ", errors=" + runner.errors()
-                        + ", avgLoop=" + String.format("%.1f", runner.meanLoopMillis()) + "ms)");
+            }
+            System.out.println("[bbnors] Stopped script: " + activeScriptId
+                    + " (state=" + runner.state()
+                    + ", loops=" + runner.loops()
+                    + ", errors=" + runner.errors()
+                    + ", avgLoop=" + String.format("%.1f", runner.meanLoopMillis()) + "ms)");
+            if (runner.failure() != null) {
+                System.out.println("[bbnors] Script failure: " + runner.failure());
+                runner.failure().printStackTrace();
             }
             runner = null;
             activeScriptId = null;
