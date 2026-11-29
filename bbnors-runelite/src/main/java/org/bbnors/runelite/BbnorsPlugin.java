@@ -8,7 +8,8 @@ import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
-
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
 import org.bbnors.api.model.GameClient;
 import org.bbnors.api.script.Script;
 import org.bbnors.api.script.ScriptContext;
@@ -28,6 +29,7 @@ import javax.inject.Inject;
 import java.awt.AWTException;
 import java.awt.Canvas;
 import java.awt.Point;
+import java.awt.image.BufferedImage;
 
 /**
  * RuneLite plugin entry point for bbnors.
@@ -74,12 +76,17 @@ public class BbnorsPlugin extends Plugin {
     @Inject
     private BbnorsConfig config;
 
+    @Inject
+    private ClientToolbar clientToolbar;
+
     private RuneLiteGameClient gameClient;
     private ScriptRegistry registry;
     private InteractionEngine engine;
     private ScriptRunner runner;
     private String activeScriptId;
     private int lastTick;
+    private BbnorsPanel panel;
+    private NavigationButton navButton;
 
     @Provides
     BbnorsConfig getConfig(ConfigManager configManager) {
@@ -104,6 +111,29 @@ public class BbnorsPlugin extends Plugin {
             System.out.println("[bbnors]   (none — add script jars to the classpath)");
         }
 
+        // ---- sidebar panel ----
+        panel = new BbnorsPanel();
+        panel.setCallbacks(this::startScript, this::stopScript);
+        panel.loadScripts(registry.list());
+
+        // 16x16 icon for the sidebar — simple green "B" on transparent background
+        BufferedImage icon = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D g = icon.createGraphics();
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(new java.awt.Color(100, 200, 100));
+        g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, 14));
+        g.drawString("B", 2, 13);
+        g.dispose();
+
+        navButton = NavigationButton.builder()
+                .tooltip("bbnors Scripts")
+                .icon(icon)
+                .priority(10)
+                .panel(panel)
+                .build();
+        clientToolbar.addNavigation(navButton);
+
         // If the config already has running=true (e.g. restored from last session), start it
         if (config.running() && !config.scriptId().isBlank()) {
             startScript(config.scriptId());
@@ -113,6 +143,11 @@ public class BbnorsPlugin extends Plugin {
     @Override
     protected void shutDown() {
         stopScript();
+        if (navButton != null) {
+            clientToolbar.removeNavigation(navButton);
+            navButton = null;
+        }
+        panel = null;
         if (engine != null) {
             engine.close();
             engine = null;
@@ -160,6 +195,17 @@ public class BbnorsPlugin extends Plugin {
             // script daemon thread can read them without triggering AssertionError.
             // This MUST run before anything that reads container data this tick.
             gameClient.snapshot();
+
+            // Update panel stats every 5 ticks (~3 seconds)
+            if (panel != null && runner != null && currentTick % 5 == 0) {
+                ScriptRunner.State state = runner.state();
+                if (state == ScriptRunner.State.RUNNING) {
+                    panel.updateRunnerStats(runner.loops(), runner.errors(), runner.meanLoopMillis());
+                } else if (state == ScriptRunner.State.FAILED || state == ScriptRunner.State.FINISHED) {
+                    // Script ended on its own — update the panel
+                    panel.setActiveScript(activeScriptId, state);
+                }
+            }
 
             // Run the adapter diagnostic every 10 ticks (~6 seconds) if enabled
             if (config.diagnostic() && currentTick % 10 == 0) {
@@ -216,6 +262,10 @@ public class BbnorsPlugin extends Plugin {
             System.out.println("[bbnors] Started script: " + script.name()
                     + " (id=" + scriptId + ")");
 
+            if (panel != null) {
+                panel.setActiveScript(scriptId, ScriptRunner.State.RUNNING);
+            }
+
         } catch (AWTException e) {
             System.out.println("[bbnors] ERROR: Cannot create Robot for input delivery — "
                     + "headless environment? " + e.getMessage());
@@ -251,6 +301,9 @@ public class BbnorsPlugin extends Plugin {
         if (engine != null) {
             engine.close();
             engine = null;
+        }
+        if (panel != null) {
+            panel.setActiveScript(null, null);
         }
     }
 
