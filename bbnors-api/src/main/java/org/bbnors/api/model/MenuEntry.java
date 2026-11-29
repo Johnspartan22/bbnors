@@ -9,7 +9,16 @@ import org.bbnors.core.geom.Rect;
  */
 public record MenuEntry(String action, String target, Rect bounds) {
 
+    /**
+     * Checks if this entry matches the given action and target.
+     *
+     * <p>Target matching uses {@code startsWith} because OSRS menu targets include
+     * combat level suffixes (e.g. "Chicken  (level-1)") while entity names from
+     * NPC composition are plain (e.g. "Chicken"). A strict equalsIgnoreCase would
+     * never match.
+     */
     public boolean matches(String action, String target) {
-        return this.action.equalsIgnoreCase(action) && (target == null || this.target.equalsIgnoreCase(target));
+        return this.action.equalsIgnoreCase(action)
+                && (target == null || this.target.toLowerCase().startsWith(target.toLowerCase()));
     }
 }

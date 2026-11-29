@@ -40,15 +40,26 @@ final class RuneLiteMenuModel implements MenuModel {
         if (!client.isMenuOpen()) return Collections.emptyList();
         net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
         if (raw == null || raw.length == 0) return Collections.emptyList();
+        // Menu position and dimensions from the client
+        int menuX = client.getMenuX();
+        int menuY = client.getMenuY();
+        int menuWidth = client.getMenuWidth();
+
+        // OSRS menu layout: ~19px header (border + title + separator), 15px per row
+        int headerHeight = 19;
+        int rowHeight = 15;
+
         List<MenuEntry> out = new ArrayList<>(raw.length);
+        int rowIndex = 0;
         // RuneLite stores entries bottom-to-top; reverse for bbnors (top-to-bottom)
         for (int i = raw.length - 1; i >= 0; i--) {
             net.runelite.api.MenuEntry me = raw[i];
             String action = me.getOption() != null ? me.getOption() : "";
             String target = me.getTarget() != null ? stripTags(me.getTarget()) : "";
-            // Menu entry bounds aren't directly available from RuneLite;
-            // we approximate based on menu position and row index
-            out.add(new MenuEntry(action, target, null));
+            int rowY = menuY + headerHeight + (rowIndex * rowHeight);
+            Rect bounds = new Rect(menuX + 2, rowY, menuWidth - 4, rowHeight);
+            out.add(new MenuEntry(action, target, bounds));
+            rowIndex++;
         }
         return out;
     }

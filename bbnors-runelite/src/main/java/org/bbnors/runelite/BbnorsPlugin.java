@@ -257,6 +257,12 @@ public class BbnorsPlugin extends Plugin {
             runner = new ScriptRunner(script, ctx, engineConfig);
 
             activeScriptId = scriptId;
+
+            // Take an initial snapshot so localPlayer/npcs/inventory are available
+            // from the very first loop iteration (before onGameTick fires).
+            // startScript runs on the client thread (EDT) so this is safe.
+            gameClient.snapshot();
+
             runner.start();
 
             System.out.println("[bbnors] Started script: " + script.name()
