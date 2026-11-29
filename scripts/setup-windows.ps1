@@ -216,12 +216,13 @@ $jarNames = @(
     'bbnors-core-0.1.0-SNAPSHOT.jar',
     'bbnors-motion-0.1.0-SNAPSHOT.jar',
     'bbnors-engine-0.1.0-SNAPSHOT.jar',
-    'bbnors-api-0.1.0-SNAPSHOT.jar'
+    'bbnors-api-0.1.0-SNAPSHOT.jar',
+    'bbnors-examples-0.1.0-SNAPSHOT.jar'
 )
-$jarModules = @('bbnors-core', 'bbnors-motion', 'bbnors-engine', 'bbnors-api')
+$jarModules = @('bbnors-core', 'bbnors-motion', 'bbnors-engine', 'bbnors-api', 'bbnors-examples')
 
 $allJarsExist = $true
-foreach ($i in 0..3) {
+foreach ($i in 0..($jarModules.Count - 1)) {
     $jarPath = Join-Path $bbnorsDir (Join-Path $jarModules[$i] (Join-Path 'build' (Join-Path 'libs' $jarNames[$i])))
     if (-not (Test-Path $jarPath)) {
         $allJarsExist = $false
@@ -231,7 +232,7 @@ foreach ($i in 0..3) {
 
 if ($allJarsExist -and -not $pulled) {
     # Only skip if we didn't just update the source
-    Write-Skip "All 4 bbnors JARs already built"
+    Write-Skip "All 5 bbnors JARs already built"
     foreach ($name in $jarNames) {
         Write-Info "  Found: $name"
     }
@@ -241,7 +242,7 @@ else {
     if ($pulled) { Write-Info "Source updated - rebuilding JARs..." }
     Push-Location $bbnorsDir
     $built = Invoke-Checked "Gradle build (this may take a minute the first time)" {
-        & .\gradlew.bat :bbnors-core:jar :bbnors-motion:jar :bbnors-engine:jar :bbnors-api:jar 2>&1 | Out-Host
+        & .\gradlew.bat :bbnors-core:jar :bbnors-motion:jar :bbnors-engine:jar :bbnors-api:jar :bbnors-examples:jar 2>&1 | Out-Host
     }
     Pop-Location
 
@@ -254,7 +255,7 @@ else {
 
     # Verify all JARs were created
     $missing = @()
-    foreach ($i in 0..3) {
+    foreach ($i in 0..($jarModules.Count - 1)) {
         $jarPath = Join-Path $bbnorsDir (Join-Path $jarModules[$i] (Join-Path 'build' (Join-Path 'libs' $jarNames[$i])))
         if (-not (Test-Path $jarPath)) {
             $missing += $jarNames[$i]
@@ -267,7 +268,7 @@ else {
         exit 1
     }
 
-    Write-Ok "All 4 bbnors JARs built successfully"
+    Write-Ok "All 5 bbnors JARs built successfully"
     $script:stepsPassed++
 }
 
@@ -338,7 +339,8 @@ dependencies {
         "$bbnorsDir/bbnors-core/build/libs/bbnors-core-0.1.0-SNAPSHOT.jar",
         "$bbnorsDir/bbnors-motion/build/libs/bbnors-motion-0.1.0-SNAPSHOT.jar",
         "$bbnorsDir/bbnors-engine/build/libs/bbnors-engine-0.1.0-SNAPSHOT.jar",
-        "$bbnorsDir/bbnors-api/build/libs/bbnors-api-0.1.0-SNAPSHOT.jar"
+        "$bbnorsDir/bbnors-api/build/libs/bbnors-api-0.1.0-SNAPSHOT.jar",
+        "$bbnorsDir/bbnors-examples/build/libs/bbnors-examples-0.1.0-SNAPSHOT.jar"
     ))
 
     testImplementation("junit:junit:4.13.2")
