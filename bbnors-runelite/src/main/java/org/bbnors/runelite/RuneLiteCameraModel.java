@@ -1,33 +1,32 @@
 package org.bbnors.runelite;
 
-import net.runelite.api.Client;
 import org.bbnors.engine.camera.CameraModel;
 
 /**
- * Live camera model that reads yaw and pitch directly from the RuneLite {@link Client}.
+ * Camera yaw/pitch, refreshed every client frame by {@link RuneLiteGameClient#onClientTick()}.
+ * The camera controller polls these in a tight loop while rotating, so they are cached instead
+ * of read through the client-thread bridge.
  *
- * <p>OSRS camera: yaw wraps at 2048 (one full revolution), pitch is clamped roughly
- * to [128, 383]. The client exposes these as integer fields updated every frame.
+ * <p>Defaults from {@link CameraModel} are correct for OSRS (yaw range 2048, pitch 128..383,
+ * arrow keys, middle-button drag).
  */
 final class RuneLiteCameraModel implements CameraModel {
 
-    private final Client client;
+    private volatile int yaw;
+    private volatile int pitch;
 
-    RuneLiteCameraModel(Client client) {
-        this.client = client;
+    void update(int yaw, int pitch) {
+        this.yaw = yaw;
+        this.pitch = pitch;
     }
 
     @Override
     public int yaw() {
-        return client.getCameraYaw();
+        return yaw;
     }
 
     @Override
     public int pitch() {
-        return client.getCameraPitch();
+        return pitch;
     }
-
-    // Defaults from CameraModel interface are correct for OSRS:
-    //   yawRange() = 2048, minPitch() = 128, maxPitch() = 383
-    //   key bindings = arrow keys, drag semantics = middle-button
 }

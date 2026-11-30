@@ -12,75 +12,70 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Adapts RuneLite's menu system to bbnors's {@link MenuModel}.
+ * Adapts RuneLite's menu to bbnors's {@link MenuModel}. Every read runs on the client thread via
+ * {@link ClientThreadBridge} (menu state is per-frame and its getters assert the client thread).
  *
- * <p><b>Learning notes:</b> OSRS has two menu states: closed (left-click performs the top
- * action, shown as hover text) and open (right-click menu showing all options). RuneLite
- * exposes the menu entries array in both states. When the menu is closed, the first entry
- * is what a left-click would do — that's the "hovered" entry in bbnors terms.
- *
- * <p><b>Menu entry order:</b> RuneLite returns entries in reverse priority order (last entry
- * is the top/default action). We reverse them to match bbnors's convention (first = default).
+ * <p>RuneLite stores entries bottom-to-top (last = top/default action); we reverse them so the
+ * first entry is the default, matching bbnors's convention.
  */
+@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 final class RuneLiteMenuModel implements MenuModel {
 
-    private final Client client;
+    /** OSRS menu layout: ~19 px header, 15 px per row. */
+    private static final int HEADER = 19;
+    private static final int ROW = 15;
 
-    RuneLiteMenuModel(Client client) {
+    private final Client client;
+    private final ClientThreadBridge bridge;
+
+    RuneLiteMenuModel(Client client, ClientThreadBridge bridge) {
         this.client = client;
+        this.bridge = bridge;
     }
 
     @Override
     public boolean isOpen() {
-        return client.isMenuOpen();
+        return bridge.call(client::isMenuOpen, false);
     }
 
     @Override
     public List<MenuEntry> entries() {
-        if (!client.isMenuOpen()) return Collections.emptyList();
-        net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
-        if (raw == null || raw.length == 0) return Collections.emptyList();
-        // Menu position and dimensions from the client
-        int menuX = client.getMenuX();
-        int menuY = client.getMenuY();
-        int menuWidth = client.getMenuWidth();
-
-        // OSRS menu layout: ~19px header (border + title + separator), 15px per row
-        int headerHeight = 19;
-        int rowHeight = 15;
-
-        List<MenuEntry> out = new ArrayList<>(raw.length);
-        int rowIndex = 0;
-        // RuneLite stores entries bottom-to-top; reverse for bbnors (top-to-bottom)
-        for (int i = raw.length - 1; i >= 0; i--) {
-            net.runelite.api.MenuEntry me = raw[i];
-            String action = me.getOption() != null ? me.getOption() : "";
-            String target = me.getTarget() != null ? stripTags(me.getTarget()) : "";
-            int rowY = menuY + headerHeight + (rowIndex * rowHeight);
-            Rect bounds = new Rect(menuX + 2, rowY, menuWidth - 4, rowHeight);
-            out.add(new MenuEntry(action, target, bounds));
-            rowIndex++;
-        }
-        return out;
+        return bridge.call(() -> {
+            if (!client.isMenuOpen()) return Collections.<MenuEntry>emptyList();
+            net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
+            if (raw == null || raw.length == 0) return Collections.<MenuEntry>emptyList();
+            int menuX = client.getMenuX();
+            int menuY = client.getMenuY();
+            int menuWidth = client.getMenuWidth();
+            List<MenuEntry> out = new ArrayList<>(raw.length);
+            int row = 0;
+            for (int i = raw.length - 1; i >= 0; i--) {
+                net.runelite.api.MenuEntry me = raw[i];
+                String action = me.getOption() != null ? stripTags(me.getOption()) : "";
+                String target = me.getTarget() != null ? stripTags(me.getTarget()) : "";
+                int rowY = menuY + HEADER + row * ROW;
+                out.add(new MenuEntry(action, target, new Rect(menuX + 2, rowY, Math.max(1, menuWidth - 4), ROW)));
+                row++;
+            }
+            return Collections.unmodifiableList(out);
+        }, Collections.emptyList());
     }
 
     @Override
     public Optional<MenuEntry> hovered() {
-        if (client.isMenuOpen()) return Optional.empty();
-        net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
-        if (raw == null || raw.length == 0) return Optional.empty();
-        // The last entry in RuneLite's array is the top-priority (left-click) action
-        net.runelite.api.MenuEntry top = raw[raw.length - 1];
-        String action = top.getOption() != null ? top.getOption() : "";
-        String target = top.getTarget() != null ? stripTags(top.getTarget()) : "";
-        return Optional.of(new MenuEntry(action, target, null));
+        return bridge.call(() -> {
+            if (client.isMenuOpen()) return Optional.<MenuEntry>empty();
+            net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
+            if (raw == null || raw.length == 0) return Optional.<MenuEntry>empty();
+            net.runelite.api.MenuEntry top = raw[raw.length - 1];
+            String action = top.getOption() != null ? stripTags(top.getOption()) : "";
+            String target = top.getTarget() != null ? stripTags(top.getTarget()) : "";
+            return Optional.of(new MenuEntry(action, target, null));
+        }, Optional.empty());
     }
 
-    /**
-     * Learning: RuneLite menu targets contain color tags like {@code <col=ff9040>Tree</col>}.
-     * We strip these to get the plain name that bbnors scripts match against.
-     */
-    private static String stripTags(String s) {
-        return s.replaceAll("<[^>]+>", "").trim();
+    /** Strips colour tags like {@code <col=ff9040>Tree</col>} and collapses whitespace. */
+    static String stripTags(String s) {
+        return s.replaceAll("<[^>]+>", "").replace(' ', ' ').trim();
     }
 }

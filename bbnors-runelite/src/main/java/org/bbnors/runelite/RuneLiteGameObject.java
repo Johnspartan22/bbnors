@@ -9,83 +9,72 @@ import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.Tile;
 import org.bbnors.core.geom.Rect;
 
+import java.awt.Rectangle;
 import java.awt.Shape;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Adapts a RuneLite {@link TileObject} to bbnors's {@link GameObject}.
+ * Adapts a RuneLite {@link TileObject} (game object, wall, decoration, ground object).
+ * Constructed on the client thread only.
  *
- * <p><b>Learning notes:</b> OSRS has four types of scene objects, all implementing TileObject:
+ * <p><b>2026-11-29:</b>
  * <ul>
- *   <li>{@code GameObject} — standard objects: trees, rocks, bank booths, furnaces</li>
- *   <li>{@code WallObject} — walls and doors</li>
- *   <li>{@code DecorativeObject} — wall decorations (torches, curtains)</li>
- *   <li>{@code GroundObject} — floor decorations (flowers, floor tiles)</li>
+ *   <li>{@link #valid()} is live. When a tree is chopped down the game replaces it with a new
+ *       "Tree stump" object, so the old tree's RuneLite object disappears from the scene and
+ *       {@code valid()} turns false. Doors work the same way when opened.</li>
+ *   <li>Screen bounds are a rectangle inside the clickbox (not its bounding box), so clicks land
+ *       on the trunk/leaves instead of the grass next to the tree.</li>
+ *   <li>The clickbox is only computed for objects that have at least one action (others can't be
+ *       interacted with), which keeps the per-tick snapshot cheap.</li>
  * </ul>
- * Their definition data (name, actions) comes from an ObjectComposition loaded from the game
- * cache. Some objects transform based on game state (e.g., a tree becoming a stump or a door
- * opening), handled by getImpostor().
- *
- * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
- * constructed on the client thread (during {@link RuneLiteGameClient#snapshot()}).
  */
-final class RuneLiteGameObject implements GameObject {
+final class RuneLiteGameObject implements GameObject, RuneLiteEntity {
 
+    private final TileObject obj;
+    private final RuneLiteGameClient gameClient;
     private final int cachedId;
     private final String cachedName;
     private final Tile cachedTile;
     private final List<String> cachedActions;
-    private final Rect cachedScreenBounds;
+    private final Shape clickbox;
+    private final Rectangle viewport;
+    private volatile Rect screenBounds;
+    private volatile boolean boundsComputed;
 
-    RuneLiteGameObject(TileObject obj, Client client) {
+    RuneLiteGameObject(TileObject obj, Client client, RuneLiteGameClient gameClient, Rectangle viewport) {
+        this.obj = obj;
+        this.gameClient = gameClient;
+        this.viewport = viewport;
         this.cachedId = obj.getId();
 
-        // tile — obj.getWorldLocation() may assert client thread
         WorldPoint wp = obj.getWorldLocation();
         this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
 
-        // name & actions from composition
         ObjectComposition comp = client.getObjectDefinition(obj.getId());
-        if (comp != null) {
-            ObjectComposition impostor = comp.getImpostor();
-            // name
-            String resolvedName = null;
-            if (impostor != null) {
-                String iName = impostor.getName();
-                if (iName != null && !iName.equals("null")) resolvedName = iName;
-            }
-            if (resolvedName == null) {
-                String cName = comp.getName();
-                if (cName != null && !cName.equals("null")) resolvedName = cName;
-            }
-            this.cachedName = resolvedName != null ? resolvedName : "Unknown";
-
-            // actions
-            String[] raw = impostor != null ? impostor.getActions() : comp.getActions();
-            if (raw != null) {
-                List<String> out = new ArrayList<>();
-                for (String a : raw) {
-                    if (a != null) out.add(a);
-                }
-                this.cachedActions = Collections.unmodifiableList(out);
-            } else {
-                this.cachedActions = Collections.emptyList();
-            }
-        } else {
-            this.cachedName = "Unknown";
-            this.cachedActions = Collections.emptyList();
+        ObjectComposition impostor = null;
+        if (comp != null && comp.getImpostorIds() != null) {
+            impostor = comp.getImpostor();
         }
+        ObjectComposition eff = impostor != null ? impostor : comp;
+        String name = eff != null ? eff.getName() : null;
+        if ((name == null || name.equals("null")) && comp != null) name = comp.getName();
+        this.cachedName = name != null && !name.equals("null") ? name : "Unknown";
 
-        // screen bounds — obj.getClickbox() may assert client thread
-        Shape clickbox = obj.getClickbox();
-        if (clickbox != null) {
-            java.awt.Rectangle r = clickbox.getBounds();
-            this.cachedScreenBounds = new Rect(r.x, r.y, r.width, r.height);
-        } else {
-            this.cachedScreenBounds = null;
+        List<String> out = new ArrayList<>();
+        if (eff != null && eff.getActions() != null) {
+            for (String a : eff.getActions()) {
+                if (a != null) out.add(a);
+            }
         }
+        this.cachedActions = Collections.unmodifiableList(out);
+        this.clickbox = out.isEmpty() ? null : obj.getClickbox();
+    }
+
+    @Override
+    public Object raw() {
+        return obj;
     }
 
     @Override
@@ -110,11 +99,16 @@ final class RuneLiteGameObject implements GameObject {
 
     @Override
     public Rect screenBounds() {
-        return cachedScreenBounds;
+        if (!boundsComputed) {
+            screenBounds = ShapeUtil.innerRect(clickbox, viewport);
+            boundsComputed = true;
+        }
+        return screenBounds;
     }
 
+    /** Live: true while this exact object is still in the scene. */
     @Override
     public boolean valid() {
-        return true; // Scene objects persist while loaded
+        return gameClient.latest(obj) != null;
     }
 }

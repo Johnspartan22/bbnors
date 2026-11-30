@@ -1,6 +1,8 @@
 package org.bbnors.runelite;
 
 import net.runelite.api.Client;
+import net.runelite.api.CollisionData;
+import net.runelite.api.Constants;
 import net.runelite.api.GameState;
 import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
@@ -12,9 +14,11 @@ import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 
 import org.bbnors.api.model.CollisionMap;
+import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.GameClient;
 import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.GroundItem;
@@ -26,284 +30,338 @@ import org.bbnors.api.model.Player;
 import org.bbnors.core.geom.Vec2;
 import org.bbnors.engine.camera.CameraModel;
 
+import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
  * Adapts RuneLite's {@link Client} to bbnors's {@link GameClient} interface.
  *
- * <p><b>Learning notes:</b> This is the central piece of the official-client adapter. Every
- * method maps one RuneLite API call (or a small group of them) to the contract that bbnors
- * scripts expect. The key insight is that the {@code GameClient} interface was designed to be
- * thin — it asks for snapshots of game state and doesn't care how they're obtained.
+ * <h3>Threading model (read this first)</h3>
+ * <ol>
+ *   <li><b>World data</b> (entities, containers, collision, run energy) is captured once per game
+ *       tick by {@link #snapshot()}, called from {@code onGameTick} on the client thread, and
+ *       published through volatile fields. Scripts read the snapshot: consistent, and free.</li>
+ *   <li><b>UI data</b> (menu, widgets, inventory/bank slot positions, minimap projection) must be
+ *       current to the frame, so it is read on demand through {@link ClientThreadBridge}, which
+ *       runs the read on the client thread and waits ~1 frame for it.</li>
+ *   <li><b>Camera yaw/pitch</b> is refreshed every client frame by {@link #onClientTick()} so the
+ *       camera controller can poll it in a tight loop without a round-trip.</li>
+ * </ol>
  *
- * <p><b>Thread safety:</b> Most RuneLite client getters are safe to call from any thread for
- * reads, but values can change between calls. Some methods — notably
- * {@code client.getItemContainer()} and {@code client.getWidget()} — assert they must be called
- * on the client thread. To avoid {@code AssertionError} from the script daemon thread, container
- * and widget data is pre-fetched during {@link #snapshot()} (called from {@code onGameTick()} on
- * the client thread) and stored in volatile fields. The accessor methods return this cached data,
- * which is safe to read from any thread.
+ * <h3>Entity identity / liveness</h3>
+ * Every snapshot also builds an identity map from the raw RuneLite object (NPC, TileObject,
+ * TileItem, Player) to its newest wrapper. That gives {@link #refresh(Entity)} (newest snapshot
+ * of the same thing) and live {@code valid()} on every wrapper.
  *
- * <p><b>What's here vs what's missing:</b> This covers the core contract (entities, containers,
- * basic interface, collision, camera). Extensions like skills, prayer, and chat are future work
- * via {@link #extension(Class)}.
+ * <h3>Tick counter</h3>
+ * {@link #tick()} returns the tick of the last <i>completed</i> snapshot, not
+ * {@code client.getTickCount()}. The client increments its counter before {@code onGameTick}
+ * fires; if the script read the new tick number before the snapshot was rebuilt, GameState
+ * would cache the previous tick's lists for the whole new tick.
  */
+@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 public final class RuneLiteGameClient implements GameClient {
+
+    private static final int VARP_RUN = 173;
 
     private final Client client;
     private final ItemManager itemManager;
+    private final ClientThreadBridge bridge;
     private final RuneLiteMenuModel menuModel;
     private final RuneLiteCollisionMap collisionMap;
     private final RuneLiteInterfaceLayout interfaceLayout;
-    private final CameraModel cameraModel;
+    private final RuneLiteCameraModel cameraModel;
 
     // ---- client-thread snapshot fields (written by snapshot(), read by any thread) ----
+    private volatile int snapshotTick = -1;
     private volatile List<Item> snapshotInventory = Collections.emptyList();
     private volatile List<Item> snapshotEquipment = Collections.emptyList();
     private volatile List<Item> snapshotBank = Collections.emptyList();
     private volatile boolean snapshotBankOpen = false;
-
-    // Entity snapshots — built on the client thread so all wrappers eagerly cache
-    // their data (tile, animation, screenBounds, etc.) without hitting assertions.
     private volatile Player snapshotLocalPlayer;
     private volatile List<Npc> snapshotNpcs = Collections.emptyList();
     private volatile List<Player> snapshotPlayers = Collections.emptyList();
     private volatile List<GameObject> snapshotObjects = Collections.emptyList();
     private volatile List<GroundItem> snapshotGroundItems = Collections.emptyList();
+    private volatile Map<Object, Entity> latest = Collections.emptyMap();
+    private volatile int idleTicks;
+    private volatile int runEnergy = -1;
+    private volatile boolean runEnabled;
+    private volatile org.bbnors.api.model.Tile walkDestination;
+    private volatile SceneInfo scene;
 
-    public RuneLiteGameClient(Client client, ItemManager itemManager) {
+    /** Collision flags and scene origin, copied each tick. */
+    record SceneInfo(int baseX, int baseY, int plane, int[][][] flags) { }
+
+    public RuneLiteGameClient(Client client, ItemManager itemManager, ClientThread clientThread) {
         this.client = client;
         this.itemManager = itemManager;
-        this.menuModel = new RuneLiteMenuModel(client);
-        this.collisionMap = new RuneLiteCollisionMap(client);
-        this.interfaceLayout = new RuneLiteInterfaceLayout(client);
-        this.cameraModel = new RuneLiteCameraModel(client);
+        this.bridge = new ClientThreadBridge(client, clientThread);
+        this.menuModel = new RuneLiteMenuModel(client, bridge);
+        this.collisionMap = new RuneLiteCollisionMap(this);
+        this.interfaceLayout = new RuneLiteInterfaceLayout(client, bridge);
+        this.cameraModel = new RuneLiteCameraModel();
+    }
+
+    ClientThreadBridge bridge() {
+        return bridge;
+    }
+
+    SceneInfo sceneInfo() {
+        return scene;
+    }
+
+    /** Newest wrapper for a raw RuneLite object, or null if it is no longer in the scene. */
+    Entity latest(Object raw) {
+        return latest.get(raw);
     }
 
     // ------------------------------------------------------------------ session
 
-    /**
-     * Learning: RuneLite's GameState enum has LOGGED_IN, LOADING, LOGIN_SCREEN, etc.
-     * We only report true when the player is fully in the game world.
-     */
     @Override
     public boolean loggedIn() {
         return client.getGameState() == GameState.LOGGED_IN;
     }
 
-    /**
-     * Learning: The tick counter increases by 1 every 600ms game tick. RuneLite exposes it
-     * directly. bbnors uses this for per-tick caching in GameState and for tick-based waits.
-     */
     @Override
     public int tick() {
-        return client.getTickCount();
+        return snapshotTick;
     }
 
     // ------------------------------------------------------------------ entities
 
-    /**
-     * Returns the local player snapshot built on the last game tick.
-     * Safe to call from any thread — returns a fully-cached wrapper.
-     */
     @Override
     public Player localPlayer() {
         return snapshotLocalPlayer;
     }
 
-    /**
-     * Returns the NPC list snapshot built on the last game tick.
-     * Safe to call from any thread — all wrappers have pre-cached data.
-     */
     @Override
     public List<Npc> npcs() {
         return snapshotNpcs;
     }
 
-    /**
-     * Returns the player list snapshot built on the last game tick.
-     * Safe to call from any thread — all wrappers have pre-cached data.
-     */
     @Override
     public List<Player> players() {
         return snapshotPlayers;
     }
 
-    /**
-     * Returns the game objects snapshot built on the last game tick.
-     * Safe to call from any thread — all wrappers have pre-cached data.
-     */
     @Override
     public List<GameObject> objects() {
         return snapshotObjects;
     }
 
-    /**
-     * Returns the ground items snapshot built on the last game tick.
-     * Safe to call from any thread — all wrappers have pre-cached data.
-     */
     @Override
     public List<GroundItem> groundItems() {
         return snapshotGroundItems;
     }
 
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends Entity> T refresh(T e) {
+        if (e instanceof RuneLiteEntity re) {
+            Entity now = latest.get(re.raw());
+            if (now != null && now.getClass() == e.getClass()) {
+                return (T) now;
+            }
+        }
+        return e;
+    }
+
+    @Override
+    public int idleTicks() {
+        return idleTicks;
+    }
+
+    @Override
+    public int runEnergy() {
+        return runEnergy;
+    }
+
+    @Override
+    public boolean runEnabled() {
+        return runEnabled;
+    }
+
+    @Override
+    public org.bbnors.api.model.Tile walkDestination() {
+        return walkDestination;
+    }
+
+    @Override
+    public boolean loaded(org.bbnors.api.model.Tile t) {
+        SceneInfo s = scene;
+        if (s == null) return false;
+        int sx = t.x() - s.baseX();
+        int sy = t.y() - s.baseY();
+        // Keep a small margin: the outermost tiles of the scene have unreliable collision data.
+        return t.plane() >= 0 && t.plane() < s.flags().length
+                && sx >= 2 && sy >= 2 && sx < Constants.SCENE_SIZE - 2 && sy < Constants.SCENE_SIZE - 2;
+    }
+
+    // ------------------------------------------------------------------ per-frame update
+
+    /** Call from {@code onClientTick} (client thread, every frame). */
+    public void onClientTick() {
+        cameraModel.update(client.getCameraYaw(), client.getCameraPitch());
+    }
+
     // ------------------------------------------------------------------ client-thread snapshot
 
     /**
-     * Pre-fetches all client-thread-only data. <b>Must be called on the client thread</b>
-     * (e.g. from {@code onGameTick()}). The data is stored in volatile fields and served
-     * to the script daemon thread by the accessor methods below.
-     *
-     * <p>This avoids the {@code AssertionError: must be called on client thread} that occurs
-     * when RuneLite obfuscated methods ({@code getWorldLocation()}, {@code getItemContainer()},
-     * {@code getConvexHull()}, etc.) are called from the script's daemon thread.
-     *
-     * <p>All entity wrapper classes (RuneLiteActor, RuneLiteNpc, RuneLitePlayer, etc.) eagerly
-     * cache their data at construction time, so constructing them here on the client thread
-     * is what makes the whole pattern safe.
+     * Pre-fetches all client-thread-only world data. <b>Must be called on the client thread</b>
+     * (from {@code onGameTick()}).
      */
-    @SuppressWarnings("deprecation")
     public void snapshot() {
+        Rectangle viewport = new Rectangle(client.getViewportXOffset(), client.getViewportYOffset(),
+                client.getViewportWidth(), client.getViewportHeight());
+        Map<Object, Entity> live = new IdentityHashMap<>();
+
         // ---- containers ----
         snapshotInventory = containerToItems(InventoryID.INVENTORY);
         snapshotEquipment = containerToItems(InventoryID.EQUIPMENT);
-
         Widget bankWidget = client.getWidget(ComponentID.BANK_CONTAINER);
         snapshotBankOpen = bankWidget != null && !bankWidget.isHidden();
-        if (snapshotBankOpen) {
-            snapshotBank = containerToItems(InventoryID.BANK);
-        } else {
-            snapshotBank = Collections.emptyList();
-        }
+        snapshotBank = snapshotBankOpen ? containerToItems(InventoryID.BANK) : Collections.emptyList();
 
-        // ---- entities (constructors eagerly cache tile, animation, screenBounds, etc.) ----
+        // ---- run ----
+        runEnergy = client.getEnergy() / 100;
+        runEnabled = client.getVarpValue(VARP_RUN) == 1;
+
+        // ---- local player ----
         net.runelite.api.Player lp = client.getLocalPlayer();
-        snapshotLocalPlayer = lp != null ? new RuneLitePlayer(lp, client) : null;
+        RuneLitePlayer me = lp != null ? new RuneLitePlayer(lp, client, this, viewport) : null;
+        if (me != null) {
+            live.put(lp, me);
+            idleTicks = me.idle() ? idleTicks + 1 : 0;
+        } else {
+            idleTicks = 0;
+        }
 
         WorldView wv = client.getTopLevelWorldView();
         if (wv != null) {
-            // NPCs
+            // ---- walk destination flag ----
+            LocalPoint dest = client.getLocalDestinationLocation();
+            walkDestination = dest != null
+                    ? new org.bbnors.api.model.Tile(wv.getBaseX() + dest.getSceneX(), wv.getBaseY() + dest.getSceneY(), wv.getPlane())
+                    : null;
+
+            // ---- collision (copied: the client mutates its arrays in place) ----
+            CollisionData[] maps = wv.getCollisionMaps();
+            int[][][] flags = new int[maps != null ? maps.length : 0][][];
+            for (int p = 0; p < flags.length; p++) {
+                int[][] src = maps[p] != null ? maps[p].getFlags() : null;
+                if (src == null) {
+                    flags[p] = new int[0][0];
+                    continue;
+                }
+                flags[p] = new int[src.length][];
+                for (int x = 0; x < src.length; x++) {
+                    flags[p][x] = src[x].clone();
+                }
+            }
+            scene = new SceneInfo(wv.getBaseX(), wv.getBaseY(), wv.getPlane(), flags);
+
+            // ---- NPCs ----
             List<Npc> npcList = new ArrayList<>();
             for (net.runelite.api.NPC n : wv.npcs()) {
-                if (n != null) {
-                    try {
-                        npcList.add(new RuneLiteNpc(n, client));
-                    } catch (Exception ignored) {
-                        // Skip NPCs that throw during data read (e.g. during loading)
-                    }
+                if (n == null) continue;
+                try {
+                    RuneLiteNpc w = new RuneLiteNpc(n, client, this, viewport);
+                    npcList.add(w);
+                    live.put(n, w);
+                } catch (Exception ignored) {
+                    // Skip NPCs that throw during data read (e.g. while loading)
                 }
             }
-            snapshotNpcs = npcList;
+            snapshotNpcs = Collections.unmodifiableList(npcList);
 
-            // Players
+            // ---- players ----
             List<Player> playerList = new ArrayList<>();
             for (net.runelite.api.Player p : wv.players()) {
-                if (p != null) {
-                    try {
-                        playerList.add(new RuneLitePlayer(p, client));
-                    } catch (Exception ignored) {
+                if (p == null) continue;
+                try {
+                    if (p == lp && me != null) {
+                        playerList.add(me);
+                    } else {
+                        RuneLitePlayer w = new RuneLitePlayer(p, client, this, viewport);
+                        playerList.add(w);
+                        live.put(p, w);
                     }
+                } catch (Exception ignored) {
                 }
             }
-            snapshotPlayers = playerList;
+            snapshotPlayers = Collections.unmodifiableList(playerList);
 
-            // Game objects
+            // ---- objects + ground items (current plane) ----
             List<GameObject> objectList = new ArrayList<>();
-            Scene scene = wv.getScene();
-            if (scene != null) {
-                Tile[][][] tiles = scene.getTiles();
-                if (tiles != null) {
-                    int plane = wv.getPlane();
-                    if (plane >= 0 && plane < tiles.length && tiles[plane] != null) {
-                        for (Tile[] row : tiles[plane]) {
-                            if (row == null) continue;
-                            for (Tile tile : row) {
-                                if (tile == null) continue;
-                                net.runelite.api.GameObject[] gameObjects = tile.getGameObjects();
-                                if (gameObjects != null) {
-                                    for (net.runelite.api.GameObject go : gameObjects) {
-                                        if (go != null) {
-                                            try {
-                                                objectList.add(new RuneLiteGameObject(go, client));
-                                            } catch (Exception ignored) {
-                                            }
-                                        }
-                                    }
-                                }
-                                net.runelite.api.WallObject wall = tile.getWallObject();
-                                if (wall != null) {
-                                    try {
-                                        objectList.add(new RuneLiteGameObject(wall, client));
-                                    } catch (Exception ignored) {
-                                    }
-                                }
-                                net.runelite.api.DecorativeObject deco = tile.getDecorativeObject();
-                                if (deco != null) {
-                                    try {
-                                        objectList.add(new RuneLiteGameObject(deco, client));
-                                    } catch (Exception ignored) {
-                                    }
-                                }
-                                net.runelite.api.GroundObject ground = tile.getGroundObject();
-                                if (ground != null) {
-                                    try {
-                                        objectList.add(new RuneLiteGameObject(ground, client));
-                                    } catch (Exception ignored) {
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            snapshotObjects = objectList;
-
-            // Ground items
             List<GroundItem> groundItemList = new ArrayList<>();
-            if (scene != null) {
-                Tile[][][] tiles = scene.getTiles();
-                if (tiles != null) {
-                    int plane = wv.getPlane();
-                    if (plane >= 0 && plane < tiles.length && tiles[plane] != null) {
-                        for (Tile[] row : tiles[plane]) {
-                            if (row == null) continue;
-                            for (Tile tile : row) {
-                                if (tile == null) continue;
-                                List<TileItem> items = tile.getGroundItems();
-                                if (items != null) {
-                                    for (TileItem ti : items) {
-                                        if (ti != null) {
-                                            try {
-                                                groundItemList.add(
-                                                        new RuneLiteGroundItem(ti, tile, client, itemManager));
-                                            } catch (Exception ignored) {
-                                            }
-                                        }
-                                    }
+            Scene sc = wv.getScene();
+            Tile[][][] tiles = sc != null ? sc.getTiles() : null;
+            int plane = wv.getPlane();
+            if (tiles != null && plane >= 0 && plane < tiles.length && tiles[plane] != null) {
+                for (Tile[] row : tiles[plane]) {
+                    if (row == null) continue;
+                    for (Tile tile : row) {
+                        if (tile == null) continue;
+                        net.runelite.api.GameObject[] gos = tile.getGameObjects();
+                        if (gos != null) {
+                            for (net.runelite.api.GameObject go : gos) {
+                                // Big objects (2x2 trees...) are listed on every tile they cover: keep one.
+                                if (go != null && !live.containsKey(go)) addObject(go, viewport, objectList, live);
+                            }
+                        }
+                        addObject(tile.getWallObject(), viewport, objectList, live);
+                        addObject(tile.getDecorativeObject(), viewport, objectList, live);
+                        addObject(tile.getGroundObject(), viewport, objectList, live);
+
+                        List<TileItem> items = tile.getGroundItems();
+                        if (items != null) {
+                            for (TileItem ti : items) {
+                                if (ti == null) continue;
+                                try {
+                                    RuneLiteGroundItem w = new RuneLiteGroundItem(ti, tile, client, itemManager, this, viewport);
+                                    groundItemList.add(w);
+                                    live.put(ti, w);
+                                } catch (Exception ignored) {
                                 }
                             }
                         }
                     }
                 }
             }
-            snapshotGroundItems = groundItemList;
+            snapshotObjects = Collections.unmodifiableList(objectList);
+            snapshotGroundItems = Collections.unmodifiableList(groundItemList);
         } else {
             snapshotNpcs = Collections.emptyList();
             snapshotPlayers = Collections.emptyList();
             snapshotObjects = Collections.emptyList();
             snapshotGroundItems = Collections.emptyList();
+            walkDestination = null;
+        }
+
+        snapshotLocalPlayer = me;
+        latest = live;
+        // Publish the tick last: readers that see the new tick also see the new lists.
+        snapshotTick = client.getTickCount();
+    }
+
+    private void addObject(net.runelite.api.TileObject o, Rectangle viewport, List<GameObject> out, Map<Object, Entity> live) {
+        if (o == null) return;
+        try {
+            RuneLiteGameObject w = new RuneLiteGameObject(o, client, this, viewport);
+            out.add(w);
+            live.put(o, w);
+        } catch (Exception ignored) {
         }
     }
 
     // ------------------------------------------------------------------ containers
 
-    /**
-     * Returns the inventory snapshot taken on the last game tick.
-     * Safe to call from any thread.
-     */
     @Override
     public List<Item> inventory() {
         return snapshotInventory;
@@ -314,37 +372,21 @@ public final class RuneLiteGameClient implements GameClient {
         return 28;
     }
 
-    /**
-     * Returns the equipment snapshot taken on the last game tick.
-     * Safe to call from any thread.
-     */
     @Override
     public List<Item> equipment() {
         return snapshotEquipment;
     }
 
-    /**
-     * Returns whether the bank was open on the last game tick.
-     * Safe to call from any thread.
-     */
     @Override
     public boolean bankOpen() {
         return snapshotBankOpen;
     }
 
-    /**
-     * Returns the bank contents snapshot taken on the last game tick.
-     * Safe to call from any thread.
-     */
     @Override
     public List<Item> bank() {
         return snapshotBank;
     }
 
-    // InventoryID enum is deprecated but its raw int values aren't published in the javadoc.
-    // Using the enum via getItemContainer(InventoryID) still works; migrate to raw int IDs
-    // (via getItemContainer(int)) once the values are confirmed.
-    @SuppressWarnings("deprecation")
     private List<Item> containerToItems(InventoryID id) {
         ItemContainer container = client.getItemContainer(id);
         if (container == null) return Collections.emptyList();
@@ -353,48 +395,46 @@ public final class RuneLiteGameClient implements GameClient {
         List<Item> out = new ArrayList<>();
         for (int slot = 0; slot < raw.length; slot++) {
             net.runelite.api.Item ri = raw[slot];
-            if (ri != null && ri.getId() != -1 && ri.getId() != 0) {
-                net.runelite.api.ItemComposition comp = itemManager.getItemComposition(ri.getId());
-                String name = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
-                List<String> actions;
-                if (comp != null && comp.getInventoryActions() != null) {
-                    List<String> a = new ArrayList<>();
-                    for (String act : comp.getInventoryActions()) {
-                        if (act != null) a.add(act);
-                    }
-                    actions = a;
-                } else {
-                    actions = List.of();
+            if (ri == null || ri.getId() == -1 || ri.getId() == 0) continue;
+            net.runelite.api.ItemComposition comp = itemManager.getItemComposition(ri.getId());
+            String name = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
+            List<String> actions = new ArrayList<>();
+            if (comp != null && comp.getInventoryActions() != null) {
+                for (String act : comp.getInventoryActions()) {
+                    if (act != null) actions.add(act);
                 }
-                out.add(new Item(ri.getId(), name, ri.getQuantity(), slot, actions));
             }
+            out.add(new Item(ri.getId(), name, ri.getQuantity(), slot, actions));
         }
-        return out;
+        return Collections.unmodifiableList(out);
     }
 
-    // ------------------------------------------------------------------ interface
+    // ------------------------------------------------------------------ interface (live, via the client thread)
 
-    /**
-     * Learning: OSRS's interface system uses (group, child) pairs to identify widgets.
-     * RuneLite exposes them directly. We wrap the RuneLite Widget into bbnors's Widget record.
-     */
     @Override
     public Optional<org.bbnors.api.model.Widget> widget(int group, int child) {
-        Widget w = client.getWidget(group, child);
-        if (w == null || w.isHidden()) {
-            return Optional.empty();
+        return bridge.call(() -> {
+            Widget w = client.getWidget(group, child);
+            if (w == null || w.isHidden()) {
+                return Optional.<org.bbnors.api.model.Widget>empty();
+            }
+            Rectangle b = w.getBounds();
+            return Optional.of(new org.bbnors.api.model.Widget(
+                    group, child,
+                    w.getText() != null ? w.getText() : "",
+                    new org.bbnors.core.geom.Rect(b.x, b.y, b.width, b.height),
+                    true,
+                    actions(w.getActions())));
+        }, Optional.empty());
+    }
+
+    private static List<String> actions(String[] raw) {
+        if (raw == null) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String a : raw) {
+            if (a != null && !a.isEmpty()) out.add(a.replaceAll("<[^>]+>", ""));
         }
-        return Optional.of(new org.bbnors.api.model.Widget(
-                group, child,
-                w.getText() != null ? w.getText() : "",
-                new org.bbnors.core.geom.Rect(
-                        w.getCanvasLocation().getX(),
-                        w.getCanvasLocation().getY(),
-                        w.getWidth(),
-                        w.getHeight()),
-                !w.isHidden(),
-                w.getActions() != null ? List.of(w.getActions()) : List.of()
-        ));
+        return out;
     }
 
     @Override
@@ -419,40 +459,41 @@ public final class RuneLiteGameClient implements GameClient {
         return cameraModel;
     }
 
-    /**
-     * Learning: Converting a world tile to a screen pixel requires two steps in RuneLite:
-     * 1. WorldPoint → LocalPoint (scene-relative coordinates) via WorldView
-     * 2. LocalPoint → canvas point via Perspective.localToCanvas()
-     * This is one of the trickiest parts of the adapter because OSRS uses a 3D projection.
-     *
-     * <p>LocalPoint.fromWorld(WorldView, WorldPoint) replaces the deprecated
-     * fromWorld(Client, WorldPoint).
-     */
     @Override
     public Vec2 tileToScreen(org.bbnors.api.model.Tile tile) {
-        WorldView wv = client.getTopLevelWorldView();
-        if (wv == null) return null;
-        WorldPoint wp = new WorldPoint(tile.x(), tile.y(), tile.plane());
-        LocalPoint lp = LocalPoint.fromWorld(wv, wp);
-        if (lp == null) return null;
-        net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
-                client, lp, wv.getPlane());
-        return canvas != null ? new Vec2(canvas.getX(), canvas.getY()) : null;
+        return bridge.call(() -> {
+            WorldView wv = client.getTopLevelWorldView();
+            if (wv == null) return null;
+            LocalPoint lp = LocalPoint.fromWorld(wv, new WorldPoint(tile.x(), tile.y(), tile.plane()));
+            if (lp == null) return null;
+            net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(client, lp, wv.getPlane());
+            return canvas != null ? new Vec2(canvas.getX(), canvas.getY()) : null;
+        }, null);
     }
 
-    /**
-     * Learning: Minimap projection is simpler than the viewport — it's a top-down rotated view.
-     * RuneLite has Perspective.localToMinimap() for this.
-     */
+    @Override
+    public List<Vec2> tilesToMinimap(List<org.bbnors.api.model.Tile> tiles) {
+        return bridge.call(() -> {
+            List<Vec2> out = new ArrayList<>(tiles.size());
+            WorldView wv = client.getTopLevelWorldView();
+            for (org.bbnors.api.model.Tile tile : tiles) {
+                LocalPoint lp = wv == null ? null : LocalPoint.fromWorld(wv, new WorldPoint(tile.x(), tile.y(), tile.plane()));
+                net.runelite.api.Point mm = lp == null ? null : net.runelite.api.Perspective.localToMinimap(client, lp);
+                out.add(mm != null ? new Vec2(mm.getX(), mm.getY()) : null);
+            }
+            return out;
+        }, java.util.Collections.nCopies(tiles.size(), (Vec2) null));
+    }
+
     @Override
     public Vec2 tileToMinimap(org.bbnors.api.model.Tile tile) {
-        WorldView wv = client.getTopLevelWorldView();
-        if (wv == null) return null;
-        WorldPoint wp = new WorldPoint(tile.x(), tile.y(), tile.plane());
-        LocalPoint lp = LocalPoint.fromWorld(wv, wp);
-        if (lp == null) return null;
-        net.runelite.api.Point mm = net.runelite.api.Perspective.localToMinimap(
-                client, lp);
-        return mm != null ? new Vec2(mm.getX(), mm.getY()) : null;
+        return bridge.call(() -> {
+            WorldView wv = client.getTopLevelWorldView();
+            if (wv == null) return null;
+            LocalPoint lp = LocalPoint.fromWorld(wv, new WorldPoint(tile.x(), tile.y(), tile.plane()));
+            if (lp == null) return null;
+            net.runelite.api.Point mm = net.runelite.api.Perspective.localToMinimap(client, lp);
+            return mm != null ? new Vec2(mm.getX(), mm.getY()) : null;
+        }, null);
     }
 }

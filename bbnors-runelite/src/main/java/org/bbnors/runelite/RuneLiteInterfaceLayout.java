@@ -7,129 +7,196 @@ import net.runelite.api.widgets.Widget;
 import org.bbnors.api.model.InterfaceLayout;
 import org.bbnors.core.geom.Rect;
 
+import java.awt.Rectangle;
+
 /**
- * Reads interface geometry from RuneLite's widget system.
+ * Reads interface geometry from the live widget tree, on the client thread.
  *
- * <p><b>Learning notes:</b> OSRS has two interface modes: "fixed" (the classic 765×503 layout)
- * and "resizable" (interface panels can be repositioned). The widget system uses (group, child)
- * pairs to identify every interface element. RuneLite exposes these as Widget objects with
- * canvas position and size.
- *
- * <p>This implementation reads positions dynamically from live widgets rather than hardcoding
- * them, so it works in both fixed and resizable modes. If a widget isn't loaded, we fall back
- * to the classic fixed-mode positions.
- *
- * <p><b>Widget IDs used (via ComponentID, replacing deprecated WidgetInfo):</b>
+ * <p><b>What changed (2026-11-29) and why it broke before:</b>
  * <ul>
- *   <li>Viewport: fixed mode group 548 (looked up by group/child)</li>
- *   <li>Inventory: ComponentID.INVENTORY_CONTAINER (group 149)</li>
- *   <li>Bank deposit: ComponentID.BANK_DEPOSIT_INVENTORY (group 12)</li>
- *   <li>Minimap: ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA</li>
+ *   <li>Every read goes through {@link ClientThreadBridge}. {@code client.getWidget} asserts the
+ *       client thread; called from the script thread it threw {@code AssertionError}, which
+ *       stops the script immediately. This was the main reason "bury bones", banking and walking
+ *       failed.</li>
+ *   <li>Inventory slots come from the actual item widgets (children of the inventory container),
+ *       not a grid formula. The old formula added a +10/+8 px offset that is not in the client,
+ *       so roughly one click in five landed in the gap between slots.</li>
+ *   <li>While the bank is open, the normal inventory (149) is hidden and items are drawn in the
+ *       bank's inventory panel (group 15). {@link #inventorySlot} now uses whichever is visible.</li>
+ *   <li>Bank slots come from the bank item widgets and return {@code null} when scrolled out of
+ *       view; {@link #bankScrollDirection} says which way to scroll.</li>
+ *   <li>Close button, "View all items" tab and run orb are found by their action text, so they
+ *       work in fixed and resizable modes without hard-coded coordinates.</li>
+ *   <li>Minimap works in resizable mode: when the fixed-mode widget is hidden, the minimap is
+ *       centred on the player's own minimap dot.</li>
  * </ul>
  */
+@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 final class RuneLiteInterfaceLayout implements InterfaceLayout {
 
-    private final Client client;
-
-    // Classic fixed-mode fallback positions (765x503)
+    /** Bank-side inventory container: group 15 ("bankside"), child 3. */
+    private static final int BANK_INVENTORY_CONTAINER = (15 << 16) | 3;
+    private static final int BANK_GROUP = 12;
+    private static final int MINIMAP_ORBS_GROUP = 160;
     private static final Rect FALLBACK_VIEWPORT = new Rect(4, 4, 512, 334);
-    private static final Rect FALLBACK_MINIMAP = new Rect(555, 10, 144, 144);
-    private static final Rect FALLBACK_INVENTORY = new Rect(553, 205, 180, 260);
-    private static final Rect FALLBACK_BANK_DEPOSIT = new Rect(420, 290, 40, 26);
-    private static final Rect FALLBACK_BANK = new Rect(34, 54, 390, 240);
-    private static final Rect FALLBACK_BANK_CLOSE = new Rect(476, 24, 22, 22);
 
-    // Inventory grid constants
-    private static final int INV_COLS = 4;
-    private static final int INV_SLOT_W = 36;
-    private static final int INV_SLOT_H = 32;
-    private static final int INV_PAD_X = 42;
-    private static final int INV_PAD_Y = 36;
+    private final Client client;
+    private final ClientThreadBridge bridge;
 
-    // Bank grid constants
-    private static final int BANK_COLS = 8;
-    private static final int BANK_SLOT_W = 40;
-    private static final int BANK_SLOT_H = 34;
-    private static final int BANK_PAD_X = 48;
-    private static final int BANK_PAD_Y = 40;
-
-    RuneLiteInterfaceLayout(Client client) {
+    RuneLiteInterfaceLayout(Client client, ClientThreadBridge bridge) {
         this.client = client;
+        this.bridge = bridge;
     }
 
     @Override
     public Rect viewport() {
-        // Fixed-mode viewport pane — group 548. Use group/child lookup since
-        // ComponentID has no single FIXED_VIEWPORT constant. Falls back to the
-        // classic 765×503 position if the widget isn't loaded.
-        Widget w = client.getWidget(548, 10);
-        if (w == null || w.isHidden()) return FALLBACK_VIEWPORT;
-        return new Rect(
-                w.getCanvasLocation().getX(),
-                w.getCanvasLocation().getY(),
-                w.getWidth(),
-                w.getHeight());
+        return bridge.call(() -> new Rect(client.getViewportXOffset(), client.getViewportYOffset(),
+                client.getViewportWidth(), client.getViewportHeight()), FALLBACK_VIEWPORT);
     }
 
-    /**
-     * Learning: Inventory slots are arranged in a 4-column grid. Each slot's position is
-     * calculated from the inventory widget's top-left corner plus the slot's row/column offset.
-     */
     @Override
     public Rect inventorySlot(int slot) {
-        Rect inv = widgetRect(ComponentID.INVENTORY_CONTAINER, FALLBACK_INVENTORY);
-        int col = slot % INV_COLS;
-        int row = slot / INV_COLS;
-        return new Rect(
-                inv.x() + 10 + col * INV_PAD_X,
-                inv.y() + 8 + row * INV_PAD_Y,
-                INV_SLOT_W, INV_SLOT_H);
+        return bridge.call(() -> {
+            for (int id : new int[]{BANK_INVENTORY_CONTAINER, ComponentID.INVENTORY_CONTAINER}) {
+                Widget c = client.getWidget(id);
+                if (c == null || c.isHidden()) continue;
+                Widget item = child(c, slot);
+                if (item != null && !item.isHidden()) {
+                    return rect(item.getBounds());
+                }
+                // Container visible but children not built yet: standard 4-column grid, 42x36 pitch.
+                Rectangle b = c.getBounds();
+                return new Rect(b.x + (slot % 4) * 42, b.y + (slot / 4) * 36, 36, 32);
+            }
+            return null;
+        }, null);
     }
 
-    /**
-     * Learning: Bank slots are arranged in an 8-column grid inside the bank container widget.
-     * We read the container's on-screen position and calculate slot offsets relative to it,
-     * the same way inventorySlot() works. The fallback uses absolute positions from the
-     * classic fixed-mode layout.
-     */
     @Override
     public Rect bankSlot(int index) {
-        Rect bank = widgetRect(ComponentID.BANK_ITEM_CONTAINER, FALLBACK_BANK);
-        int col = index % BANK_COLS;
-        int row = index / BANK_COLS;
-        return new Rect(
-                bank.x() + 6 + col * BANK_PAD_X,
-                bank.y() + 6 + row * BANK_PAD_Y,
-                BANK_SLOT_W, BANK_SLOT_H);
+        return bridge.call(() -> {
+            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            if (c == null || c.isHidden()) return null;
+            Widget item = child(c, index);
+            if (item == null || item.isHidden()) return null;
+            Rectangle area = c.getBounds();
+            Rectangle r = item.getBounds();
+            // Fully visible (not under the scroll edge)?
+            if (r.y < area.y || r.y + r.height > area.y + area.height) return null;
+            return rect(r);
+        }, null);
+    }
+
+    @Override
+    public int bankScrollDirection(int index) {
+        return bridge.call(() -> {
+            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            if (c == null || c.isHidden()) return 0;
+            Widget item = child(c, index);
+            if (item == null || item.isHidden()) return 0;
+            Rectangle area = c.getBounds();
+            Rectangle r = item.getBounds();
+            if (r.y < area.y) return -1;
+            if (r.y + r.height > area.y + area.height) return 1;
+            return 0;
+        }, 0);
+    }
+
+    @Override
+    public Rect bankItemsArea() {
+        return bridge.call(() -> {
+            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            return c == null || c.isHidden() ? null : rect(c.getBounds());
+        }, null);
     }
 
     @Override
     public Rect bankDepositInventory() {
-        return widgetRect(ComponentID.BANK_DEPOSIT_INVENTORY, FALLBACK_BANK_DEPOSIT);
+        return bridge.call(() -> {
+            Widget w = client.getWidget(ComponentID.BANK_DEPOSIT_INVENTORY);
+            if (w != null && !w.isHidden()) return rect(w.getBounds());
+            Widget a = findByAction(BANK_GROUP, "Deposit inventory");
+            return a != null ? rect(a.getBounds()) : null;
+        }, null);
     }
 
     @Override
     public Rect bankClose() {
-        return FALLBACK_BANK_CLOSE;
+        return bridge.call(() -> {
+            Widget w = findByAction(BANK_GROUP, "Close");
+            return w != null ? rect(w.getBounds()) : null;
+        }, null);
+    }
+
+    /** The "View all items" bank tab, or null. */
+    Rect bankMainTab() {
+        return bridge.call(() -> {
+            Widget w = findByAction(BANK_GROUP, "View all items");
+            return w != null ? rect(w.getBounds()) : null;
+        }, null);
+    }
+
+    @Override
+    public Rect runOrb() {
+        return bridge.call(() -> {
+            Widget w = findByAction(MINIMAP_ORBS_GROUP, "Toggle Run");
+            return w != null ? rect(w.getBounds()) : null;
+        }, null);
     }
 
     @Override
     public Rect minimap() {
-        return widgetRect(ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA, FALLBACK_MINIMAP);
+        return bridge.call(() -> {
+            Widget w = client.getWidget(ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA);
+            if (w != null && !w.isHidden()) return rect(w.getBounds());
+            // Resizable modes: centre a 140x140 box on the player's own minimap position.
+            net.runelite.api.Player p = client.getLocalPlayer();
+            if (p == null) return null;
+            net.runelite.api.Point c = net.runelite.api.Perspective.localToMinimap(client, p.getLocalLocation());
+            return c == null ? null : new Rect(c.getX() - 70, c.getY() - 70, 140, 140);
+        }, null);
     }
 
-    /**
-     * Learning: Reads a widget's on-screen rectangle by its packed component ID
-     * (from {@link ComponentID}). If the widget isn't loaded (happens when the
-     * interface mode doesn't use it), we return the fallback.
-     */
-    private Rect widgetRect(int componentId, Rect fallback) {
-        Widget w = client.getWidget(componentId);
-        if (w == null || w.isHidden()) return fallback;
-        return new Rect(
-                w.getCanvasLocation().getX(),
-                w.getCanvasLocation().getY(),
-                w.getWidth(),
-                w.getHeight());
+    // ------------------------------------------------------------------ helpers (client thread)
+
+    private static Rect rect(Rectangle r) {
+        return new Rect(r.x, r.y, Math.max(0, r.width), Math.max(0, r.height));
+    }
+
+    /** Child widget for container slot {@code index} (dynamic children are indexed by slot). */
+    private static Widget child(Widget container, int index) {
+        Widget[] kids = container.getDynamicChildren();
+        if (kids == null || kids.length == 0) kids = container.getChildren();
+        if (kids == null || index < 0 || index >= kids.length) return null;
+        return kids[index];
+    }
+
+    /** First visible widget in {@code group} (any depth) whose actions include {@code action}. */
+    private Widget findByAction(int group, String action) {
+        for (int childId = 0; childId < 100; childId++) {
+            Widget root = client.getWidget(group, childId);
+            if (root == null) continue;
+            Widget hit = search(root, action, 0);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static Widget search(Widget w, String action, int depth) {
+        if (w == null || w.isHidden() || depth > 4) return null;
+        String[] acts = w.getActions();
+        if (acts != null) {
+            for (String a : acts) {
+                if (a != null && RuneLiteMenuModel.stripTags(a).equalsIgnoreCase(action)) return w;
+            }
+        }
+        for (Widget[] kids : new Widget[][]{w.getDynamicChildren(), w.getStaticChildren(), w.getNestedChildren()}) {
+            if (kids == null) continue;
+            for (Widget k : kids) {
+                Widget hit = search(k, action, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
     }
 }

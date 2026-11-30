@@ -1,0 +1,53 @@
+# bbnors F2P starter web  (author: notkashez)
+#
+# STARTER DATA - coordinates are approximate. Waypoints only need to be roughly on the road and
+# 15-30 tiles apart: local A* routes between them. If a leg misbehaves in-game, run the
+# "Web recorder" script, walk the road yourself, and paste the 'road' line it prints here.
+#
+#   road x,y[,plane] x,y[,plane] ...                     two-way links between consecutive points
+#   link x,y[,plane] x,y[,plane]                         one extra two-way link
+#   transport x,y,p -> x,y,p | Object name | Action      one-way object interaction
+#
+# Points closer than 3 tiles on the same plane merge, so roads join where they share a point.
+
+# ---- Lumbridge -> Varrock (road north past the chickens and the stone circle)
+road 3222,3218 3226,3236 3233,3260 3234,3285 3232,3310 3228,3335 3225,3355 3216,3375 3209,3390 3211,3410 3212,3428
+
+# ---- Lumbridge chickens / goblins / trees
+road 3234,3285 3230,3294
+road 3222,3218 3236,3226 3250,3228 3250,3240
+road 3226,3236 3210,3244 3195,3245
+
+# ---- Lumbridge castle -> upstairs bank (south-west staircase)
+road 3222,3218 3215,3218 3209,3214 3206,3210
+transport 3206,3209,0 -> 3205,3209,1 | Staircase | Climb-up
+transport 3205,3209,1 -> 3205,3209,2 | Staircase | Climb-up
+transport 3205,3209,2 -> 3205,3209,1 | Staircase | Climb-down
+transport 3205,3209,1 -> 3206,3209,0 | Staircase | Climb-down
+road 3205,3209,2 3207,3215,2 3208,3220,2
+
+# ---- Lumbridge -> Draynor
+road 3195,3245 3170,3248 3145,3250 3120,3252 3105,3251 3092,3244
+road 3092,3244 3087,3235
+
+# ---- Draynor -> Port Sarim -> Rimmington
+road 3092,3244 3070,3250 3047,3245 3030,3230 3023,3208 2990,3210 2957,3214
+
+# ---- Draynor -> Falador (north-west road)
+road 3092,3244 3078,3265 3065,3290 3045,3310 3025,3330 3013,3355
+
+# ---- Varrock square -> west bank -> Grand Exchange -> Edgeville
+road 3212,3428 3196,3430 3185,3438
+road 3185,3438 3182,3452 3172,3468 3164,3486
+road 3164,3486 3145,3488 3120,3492 3100,3496 3094,3493
+
+# ---- Varrock square -> east bank
+road 3212,3428 3232,3428 3253,3421
+
+# ---- Varrock west -> Barbarian Village -> Edgeville / Falador
+road 3185,3438 3175,3428 3166,3416 3155,3422 3130,3418 3105,3420 3082,3420
+road 3082,3420 3087,3445 3090,3470 3094,3493
+road 3082,3420 3065,3410 3045,3395 3028,3375 3013,3360 3013,3355
+
+# ---- Falador east bank -> park -> west bank
+road 3013,3355 2995,3375 2970,3378 2946,3368

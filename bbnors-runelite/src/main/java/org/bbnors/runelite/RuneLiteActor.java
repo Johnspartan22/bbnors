@@ -7,70 +7,72 @@ import net.runelite.api.coords.WorldPoint;
 import org.bbnors.api.model.Tile;
 import org.bbnors.core.geom.Rect;
 
+import java.awt.Rectangle;
 import java.awt.Shape;
-import java.util.List;
 
 /**
- * Base adapter for RuneLite {@link Actor} → bbnors {@link org.bbnors.api.model.Actor}.
+ * Base adapter for RuneLite {@link Actor} -> bbnors {@link org.bbnors.api.model.Actor}.
  *
- * <p><b>Learning notes:</b> Both players and NPCs extend Actor in RuneLite, which provides
- * animation, movement, health, and world position. This base class handles the common
- * mappings; subclasses add entity-type-specific behaviour (NPC composition, player name, etc.).
+ * <p><b>Thread safety:</b> all RuneLite Actor getters assert the client thread, so every value
+ * is read once in the constructor, which <b>must</b> run on the client thread (inside
+ * {@link RuneLiteGameClient#snapshot()}). Getters return the cached values.
  *
- * <p><b>Screen bounds:</b> RuneLite gives us a convex hull (java.awt.Shape) for each actor's
- * on-screen appearance. We convert it to an axis-aligned bounding box (Rect) because that's
- * what bbnors's mouse engine needs for click targeting.
- *
- * <p><b>Thread safety:</b> All RuneLite Actor getters ({@code getWorldLocation()},
- * {@code getAnimation()}, {@code getConvexHull()}, etc.) assert they must be called on the
- * client thread. This class eagerly caches ALL data at construction time, so it <b>must only
- * be constructed on the client thread</b> (e.g. during {@code snapshot()} in
- * {@link RuneLiteGameClient}). Once constructed, all getters return cached data and are safe
- * to call from any thread.
+ * <p><b>2026-11-29:</b>
+ * <ul>
+ *   <li>{@link #valid()} is now live: it asks the game client whether this actor is still in the
+ *       latest snapshot. It used to be frozen at {@code true}, so
+ *       {@code waitUntil(() -> !npc.valid())} always ran to its full timeout (15 s in the chicken
+ *       script — the "waits too long" problem).</li>
+ *   <li>Screen bounds are a rectangle <i>inside</i> the convex hull (see {@link ShapeUtil}),
+ *       clipped to the 3D viewport, instead of the hull's bounding box.</li>
+ *   <li>Caches who the actor is interacting with, and whether it is dead.</li>
+ * </ul>
  */
-abstract class RuneLiteActor implements org.bbnors.api.model.Actor {
+abstract class RuneLiteActor implements org.bbnors.api.model.Actor, RuneLiteEntity {
 
-    // Keep a reference for subclasses that need the raw actor (e.g. for identity checks)
     final Actor actor;
+    final RuneLiteGameClient gameClient;
 
-    // ---- eagerly cached at construction time (on the client thread) ----
     private final Tile cachedTile;
     private final int cachedAnimation;
     private final boolean cachedMoving;
     private final double cachedHealth;
-    private final Rect cachedScreenBounds;
+    private final boolean cachedDead;
+    private final boolean cachedInteracting;
+    private final String cachedInteractingName;
+    private final boolean cachedInteractingWithLocal;
+    private final Shape hull;
+    private final Rectangle viewport;
+    private volatile Rect screenBounds;
+    private volatile boolean boundsComputed;
 
-    /**
-     * Eagerly reads all data from the RuneLite Actor. <b>Must be called on the client
-     * thread</b> — every getter here touches obfuscated client state that asserts the
-     * calling thread.
-     */
-    RuneLiteActor(Actor actor, Client client) {
+    RuneLiteActor(Actor actor, Client client, RuneLiteGameClient gameClient, Rectangle viewport) {
         this.actor = actor;
+        this.gameClient = gameClient;
+        this.viewport = viewport;
 
-        // tile — actor.getWorldLocation() asserts client thread
         WorldPoint wp = actor.getWorldLocation();
         this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
-
-        // animation
         this.cachedAnimation = actor.getAnimation();
-
-        // moving — compare pose vs idle pose animation
         this.cachedMoving = actor.getPoseAnimation() != actor.getIdlePoseAnimation();
 
-        // health
         int ratio = actor.getHealthRatio();
         int scale = actor.getHealthScale();
         this.cachedHealth = (ratio == -1 || scale <= 0) ? -1 : (double) ratio / scale;
+        this.cachedDead = actor.isDead() || (ratio == 0 && scale > 0);
 
-        // screen bounds — actor.getConvexHull() may also assert client thread
-        Shape hull = actor.getConvexHull();
-        if (hull != null) {
-            java.awt.Rectangle r = hull.getBounds();
-            this.cachedScreenBounds = new Rect(r.x, r.y, r.width, r.height);
-        } else {
-            this.cachedScreenBounds = null;
-        }
+        Actor target = actor.getInteracting();
+        this.cachedInteracting = target != null;
+        String tn = target != null ? target.getName() : null;
+        this.cachedInteractingName = tn != null ? tn.replaceAll("<[^>]+>", "") : null;
+        this.cachedInteractingWithLocal = target != null && target == client.getLocalPlayer();
+
+        this.hull = actor.getConvexHull();
+    }
+
+    @Override
+    public Object raw() {
+        return actor;
     }
 
     @Override
@@ -93,14 +95,36 @@ abstract class RuneLiteActor implements org.bbnors.api.model.Actor {
         return cachedHealth;
     }
 
-    @Override
-    public Rect screenBounds() {
-        return cachedScreenBounds;
+    boolean deadNow() {
+        return cachedDead;
+    }
+
+    boolean interactingWithLocal() {
+        return cachedInteractingWithLocal;
     }
 
     @Override
+    public boolean interacting() {
+        return cachedInteracting;
+    }
+
+    @Override
+    public String interactingName() {
+        return cachedInteractingName;
+    }
+
+    @Override
+    public Rect screenBounds() {
+        if (!boundsComputed) {
+            screenBounds = ShapeUtil.innerRect(hull, viewport);
+            boundsComputed = true;
+        }
+        return screenBounds;
+    }
+
+    /** Live: true while this actor is in the latest snapshot. */
+    @Override
     public boolean valid() {
-        // Subclasses may override for more specific checks
-        return true;
+        return gameClient.latest(actor) != null;
     }
 }

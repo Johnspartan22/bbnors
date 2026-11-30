@@ -1,37 +1,91 @@
 package org.bbnors.api.game;
 
+import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.Item;
 import org.bbnors.core.geom.Rect;
+import org.bbnors.engine.InteractionEngine;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Predicate;
 
-/** Inventory queries and actions. Item clicks are menu-aware via {@link Interactions}. */
+/**
+ * Inventory queries and actions. Item clicks are menu-aware via {@link Interactions}.
+ *
+ * <p><b>Important timing fact:</b> the inventory you read is the snapshot from the last game tick.
+ * After you click "Bury" or "Drop", the item is still listed until the server processes the
+ * click (next tick or two). That is why every action here has a {@code ...AndWait} variant, and
+ * why {@link #dropAll} clicks each slot once and then waits, instead of clicking slot 0 again and
+ * again (which the old version did).
+ */
 public final class Inventory {
 
     private final GameState state;
     private final Interactions interactions;
+    private final InteractionEngine engine;
 
-    public Inventory(GameState state, Interactions interactions) {
+    public Inventory(GameState state, Interactions interactions, InteractionEngine engine) {
         this.state = state;
         this.interactions = interactions;
+        this.engine = engine;
     }
+
+    // ---------------------------------------------------------------- queries
 
     public List<Item> items() {
         return state.inventoryList();
     }
 
     public Optional<Item> first(String name) {
-        return items().stream().filter(i -> i.name().equalsIgnoreCase(name)).findFirst();
+        return first(i -> i.name().equalsIgnoreCase(name));
+    }
+
+    public Optional<Item> first(int id) {
+        return first(i -> i.id() == id);
+    }
+
+    public Optional<Item> first(Predicate<Item> filter) {
+        return items().stream().filter(filter).findFirst();
+    }
+
+    /** All stacks matching any of {@code names}, in slot order. */
+    public List<Item> all(String... names) {
+        List<String> n = Arrays.stream(names).map(String::toLowerCase).toList();
+        return items().stream().filter(i -> n.contains(i.name().toLowerCase())).toList();
     }
 
     public boolean contains(String name) {
         return first(name).isPresent();
     }
 
+    public boolean contains(int id) {
+        return first(id).isPresent();
+    }
+
+    public boolean containsAll(String... names) {
+        return Arrays.stream(names).allMatch(this::contains);
+    }
+
+    public boolean containsAny(String... names) {
+        return Arrays.stream(names).anyMatch(this::contains);
+    }
+
+    /** True if every item in the inventory is one of {@code names} (e.g. "only axe + logs"). */
+    public boolean onlyContains(String... names) {
+        List<String> n = Arrays.stream(names).map(String::toLowerCase).toList();
+        return items().stream().allMatch(i -> n.contains(i.name().toLowerCase()));
+    }
+
     /** Total quantity of {@code name} across stacks. */
     public int count(String name) {
         return items().stream().filter(i -> i.name().equalsIgnoreCase(name)).mapToInt(Item::quantity).sum();
+    }
+
+    public int count(int id) {
+        return items().stream().filter(i -> i.id() == id).mapToInt(Item::quantity).sum();
     }
 
     public int usedSlots() {
@@ -50,15 +104,85 @@ public final class Inventory {
         return items().isEmpty();
     }
 
-    /** Clicks {@code action} on the first {@code name} stack. */
+    // ---------------------------------------------------------------- actions
+
+    /** Clicks {@code action} on the first {@code name} stack. Returns once the click is done (does not wait for the game). */
     public boolean interact(String name, String action) {
         Optional<Item> item = first(name);
-        if (item.isEmpty() || !item.get().hasAction(action)) {
+        return item.isPresent() && interact(item.get(), action);
+    }
+
+    /** Clicks {@code action} on a specific stack (slot). */
+    public boolean interact(Item item, String action) {
+        // "Use" and "Examine" are added by the client to every item; they are not in the item's own action list.
+        boolean builtIn = action.equalsIgnoreCase("Use") || action.equalsIgnoreCase("Examine");
+        if (item == null || (!builtIn && !item.hasAction(action))) {
             return false;
         }
-        Item it = item.get();
-        Rect slot = state.client().layout().inventorySlot(it.slot()).inset(4);
-        boolean ok = interactions.click(() -> slot, action, it.name());
+        Rect slot = state.client().layout().inventorySlot(item.slot());
+        if (slot == null) {
+            return false;
+        }
+        Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
+        boolean ok = interactions.click(() -> aim, action, item.name());
+        state.invalidate();
+        return ok;
+    }
+
+    /**
+     * Clicks {@code action} on {@code name} and waits until the inventory actually changes
+     * (item consumed, moved, equipped...). Use for Bury, Eat, Drink, Wield, Drop.
+     */
+    public boolean interactAndWait(String name, String action, Duration timeout) {
+        List<Item> before = items();
+        if (!interact(name, action)) {
+            return false;
+        }
+        return waitForChange(before, timeout);
+    }
+
+    /** Waits until the inventory differs from {@code before}. */
+    public boolean waitForChange(List<Item> before, Duration timeout) {
+        return engine.waitUntil(() -> {
+                    state.invalidate();
+                    return !items().equals(before);
+                })
+                .timeout(timeout).poll(Duration.ofMillis(50)).test();
+    }
+
+    /** "Use" {@code item} on another inventory item (e.g. tinderbox on logs, knife on logs). */
+    public boolean use(String item, String onItem) {
+        Optional<Item> src = first(item);
+        Optional<Item> dst = first(i -> i.name().equalsIgnoreCase(onItem) && (src.isEmpty() || i.slot() != src.get().slot()));
+        if (src.isEmpty() || dst.isEmpty() || !interact(src.get(), "Use")) {
+            return false;
+        }
+        Rect slot = state.client().layout().inventorySlot(dst.get().slot());
+        if (slot == null) {
+            return false;
+        }
+        Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
+        // While an item is selected the menu entry is "Use" with target "Bones -> Altar".
+        boolean ok = interactions.click(() -> aim, "Use", src.get().name() + " -> " + dst.get().name());
+        state.invalidate();
+        return ok;
+    }
+
+    /** "Use" {@code item} on a world entity (e.g. bones on an altar, ore on a furnace). */
+    public boolean useOn(String item, Entity target) {
+        Optional<Item> src = first(item);
+        if (src.isEmpty() || target == null || !interact(src.get(), "Use")) {
+            return false;
+        }
+        Entity cur = state.client().refresh(target);
+        Rect b = cur.screenBounds();
+        if (b == null) {
+            return false;
+        }
+        boolean ok = interactions.click(() -> {
+            Rect r = state.client().refresh(target).screenBounds();
+            return r != null ? r : b;
+        }, "Use", src.get().name() + " -> " + cur.name());
         state.invalidate();
         return ok;
     }
@@ -67,13 +191,39 @@ public final class Inventory {
         return interact(name, "Drop");
     }
 
-    /** Drops every {@code name} stack; returns the number of drop actions performed. */
-    public int dropAll(String name) {
-        int n = 0;
-        while (contains(name) && drop(name)) {
-            n++;
-            if (n > 64) break; // safety: never loop forever if the client ignores drops
+    /**
+     * Drops every {@code name} stack: clicks each slot once (in slot order, like a player would),
+     * then waits for the server to remove them. Repeats up to 3 passes for missed clicks.
+     *
+     * @return number of drop clicks performed
+     */
+    public int dropAll(String... names) {
+        int clicks = 0;
+        for (int pass = 0; pass < 3; pass++) {
+            List<Item> targets = new ArrayList<>(all(names));
+            if (targets.isEmpty()) {
+                break;
+            }
+            List<Item> before = items();
+            for (Item it : targets) {
+                if (interact(it, "Drop")) {
+                    clicks++;
+                }
+            }
+            waitForChange(before, Duration.ofSeconds(2));
+            engine.waitUntil(() -> {
+                state.invalidate();
+                return all(names).isEmpty();
+            }).timeout(Duration.ofMillis(1500)).poll(Duration.ofMillis(100)).test();
         }
-        return n;
+        return clicks;
+    }
+
+    /** Drops everything except {@code keep} (e.g. keep the axe, drop logs). */
+    public int dropAllExcept(String... keep) {
+        List<String> k = Arrays.stream(keep).map(String::toLowerCase).toList();
+        String[] drop = items().stream().map(Item::name).filter(n -> !k.contains(n.toLowerCase()))
+                .distinct().toArray(String[]::new);
+        return drop.length == 0 ? 0 : dropAll(drop);
     }
 }

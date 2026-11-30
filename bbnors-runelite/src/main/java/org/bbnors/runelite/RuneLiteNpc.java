@@ -6,66 +6,51 @@ import net.runelite.api.NPCComposition;
 
 import org.bbnors.api.model.Npc;
 
+import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Adapts a RuneLite {@link NPC} to bbnors's {@link Npc}.
+ * Adapts a RuneLite {@link NPC} to bbnors's {@link Npc}. Constructed on the client thread only.
  *
- * <p><b>Learning notes:</b> NPC data in OSRS comes from two sources: the live NPC instance
- * (position, animation, health) and the NPC's "composition" (definition data: name, actions,
- * combat level). The composition is static data loaded from the game cache; the instance is
- * the live entity in the game world.
- *
- * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
- * constructed on the client thread (see {@link RuneLiteActor}).
+ * <p>{@link #valid()} is live and turns false as soon as the NPC dies (death animation) or leaves
+ * the scene, so {@code waitUntil(() -> !npc.valid())} returns the moment the kill happens.
  */
 final class RuneLiteNpc extends RuneLiteActor implements Npc {
 
     private final int cachedId;
+    private final int cachedIndex;
     private final String cachedName;
     private final List<String> cachedActions;
-    private final boolean cachedValid;
 
-    RuneLiteNpc(NPC npc, Client client) {
-        super(npc, client);
-
-        // Cache everything eagerly — we're on the client thread
+    RuneLiteNpc(NPC npc, Client client, RuneLiteGameClient gameClient, Rectangle viewport) {
+        super(npc, client, gameClient, viewport);
         this.cachedId = npc.getId();
-        this.cachedValid = npc.getIndex() >= 0;
+        this.cachedIndex = npc.getIndex();
 
-        // Name from composition (may call into obfuscated client)
         NPCComposition comp = npc.getTransformedComposition();
-        if (comp != null) {
-            String compName = comp.getName();
-            this.cachedName = compName != null ? compName
-                    : (npc.getName() != null ? npc.getName() : "Unknown");
-        } else {
-            String fallback = npc.getName();
-            this.cachedName = fallback != null ? fallback : "Unknown";
-        }
+        String name = comp != null ? comp.getName() : null;
+        if (name == null || name.equals("null")) name = npc.getName();
+        this.cachedName = name != null ? name.replaceAll("<[^>]+>", "") : "Unknown";
 
-        // Actions from composition
-        if (comp != null) {
-            String[] raw = comp.getActions();
-            if (raw != null) {
-                List<String> out = new ArrayList<>();
-                for (String a : raw) {
-                    if (a != null) out.add(a);
-                }
-                this.cachedActions = Collections.unmodifiableList(out);
-            } else {
-                this.cachedActions = Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        if (comp != null && comp.getActions() != null) {
+            for (String a : comp.getActions()) {
+                if (a != null) out.add(a);
             }
-        } else {
-            this.cachedActions = Collections.emptyList();
         }
+        this.cachedActions = Collections.unmodifiableList(out);
     }
 
     @Override
     public int id() {
         return cachedId;
+    }
+
+    @Override
+    public int index() {
+        return cachedIndex;
     }
 
     @Override
@@ -79,7 +64,20 @@ final class RuneLiteNpc extends RuneLiteActor implements Npc {
     }
 
     @Override
+    public boolean dead() {
+        RuneLiteNpc now = gameClient.latest(actor) instanceof RuneLiteNpc n ? n : this;
+        return now.deadNow();
+    }
+
+    @Override
+    public boolean interactingWithMe() {
+        return interactingWithLocal();
+    }
+
+    /** Live: false once the NPC has died or despawned. */
+    @Override
     public boolean valid() {
-        return cachedValid;
+        Object now = gameClient.latest(actor);
+        return now instanceof RuneLiteNpc n && !n.deadNow();
     }
 }

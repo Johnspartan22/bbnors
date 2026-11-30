@@ -15,11 +15,13 @@ import org.bbnors.api.model.GroundItem;
 import org.bbnors.api.model.Npc;
 import org.bbnors.api.model.Player;
 import org.bbnors.api.query.EntityQuery;
+import org.bbnors.api.web.WebWalker;
 import org.bbnors.core.log.Log;
 import org.bbnors.core.random.Rng;
 import org.bbnors.engine.InteractionEngine;
 import org.bbnors.engine.timing.Waits;
 
+import java.time.Duration;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
@@ -46,6 +48,7 @@ public final class ScriptContext {
     private final Equipment equipment;
     private final Widgets widgets;
     private volatile ScriptRunner runner;
+    private volatile String status = "";
 
     public ScriptContext(GameClient client, InteractionEngine engine, Rng rng, String scriptName) {
         this.state = new GameState(client);
@@ -54,9 +57,9 @@ public final class ScriptContext {
         this.log = Log.get(scriptName);
         this.camera = new CameraActions(state, engine);
         this.interactions = new Interactions(state, engine, camera, rng.split());
-        this.walking = new Walking(state, engine, interactions);
-        this.inventory = new Inventory(state, interactions);
-        this.bank = new Bank(state, engine, interactions, walking);
+        this.walking = new Walking(state, engine, interactions, rng.split());
+        this.inventory = new Inventory(state, interactions, engine);
+        this.bank = new Bank(state, engine, interactions, walking, rng.split());
         this.equipment = new Equipment(state, engine, inventory);
         this.widgets = new Widgets(state, interactions);
     }
@@ -77,12 +80,40 @@ public final class ScriptContext {
     public Bank bank() { return bank; }
     public Equipment equipment() { return equipment; }
     public Widgets widgets() { return widgets; }
+    public WebWalker web() { return walking.web(); }
 
     public Player player() { return state.localPlayer(); }
     public EntityQuery<Npc> npcs() { return state.npcs(); }
     public EntityQuery<GameObject> objects() { return state.objects(); }
     public EntityQuery<Player> players() { return state.players(); }
     public EntityQuery<GroundItem> groundItems() { return state.groundItems(); }
+
+    /**
+     * Consecutive game ticks the local player has been idle (not animating, not moving).
+     * {@code idleTicks() >= 2} is a much better "done" check than a single {@code player().idle()},
+     * because the animation drops to -1 between combat swings and between chop/mine cycles.
+     */
+    public int idleTicks() {
+        return state.client().idleTicks();
+    }
+
+    /**
+     * Blocks until the player has been idle for {@code ticks} consecutive game ticks (1 tick =
+     * 600 ms), or the timeout passes. Returns true if idle was reached. Typical:
+     * {@code ctx.waitUntilIdle(3, Duration.ofSeconds(30))} after starting to chop a tree.
+     */
+    public boolean waitUntilIdle(int ticks, Duration timeout) {
+        return waitUntil(() -> idleTicks() >= ticks).timeout(timeout).poll(Duration.ofMillis(100)).test();
+    }
+
+    /** Short status line shown in the sidebar panel (e.g. "Chopping", "Banking"). */
+    public void status(String s) {
+        status = s == null ? "" : s;
+    }
+
+    public String status() {
+        return status;
+    }
 
     /** Shortcut for {@link Interactions#interact}. */
     public boolean interact(Entity e, String action) {

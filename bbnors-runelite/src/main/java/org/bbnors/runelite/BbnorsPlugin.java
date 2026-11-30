@@ -1,7 +1,9 @@
 package org.bbnors.runelite;
 
 import net.runelite.api.Client;
+import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameTick;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
@@ -30,6 +32,8 @@ import java.awt.AWTException;
 import java.awt.Canvas;
 import java.awt.Point;
 import java.awt.image.BufferedImage;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * RuneLite plugin entry point for bbnors.
@@ -53,6 +57,11 @@ import java.awt.image.BufferedImage;
  *   RuneLite Client window
  * </pre>
  *
+ * <p><b>Sidebar (2026-11-29):</b> the "B" panel lists every enabled script from the registry with
+ * its manifest (author, version, requirements...). Select one and press Start (or double-click);
+ * Pause/Resume and Stop control the running script. Start/stop run on a background control
+ * thread so the UI never freezes while a script shuts down.
+ *
  * <p><b>Script lifecycle:</b> Toggling "Run Script" on in config creates a fresh
  * {@link ScriptRunner} for the selected script ID and starts it on a daemon thread.
  * Toggling it off stops the runner (cancels in-flight operations, releases held keys).
@@ -60,7 +69,7 @@ import java.awt.image.BufferedImage;
  */
 @PluginDescriptor(
         name = "bbnors",
-        description = "bbnors automation framework — select and run scripts from the config panel",
+        description = "bbnors automation framework by notkashez — select and run scripts from the sidebar",
         tags = {"automation", "scripting", "learning"}
 )
 public class BbnorsPlugin extends Plugin {
@@ -69,6 +78,9 @@ public class BbnorsPlugin extends Plugin {
 
     @Inject
     private Client client;
+
+    @Inject
+    private ClientThread clientThread;
 
     @Inject
     private ItemManager itemManager;
@@ -82,11 +94,18 @@ public class BbnorsPlugin extends Plugin {
     private RuneLiteGameClient gameClient;
     private ScriptRegistry registry;
     private InteractionEngine engine;
-    private ScriptRunner runner;
-    private String activeScriptId;
+    private RobotBackend backend;
+    private volatile ScriptRunner runner;
+    private volatile Script activeScript;
+    private volatile ScriptContext activeCtx;
+    private volatile String activeScriptId;
+    private volatile long startedAtMillis;
+    private long pausedMillis;
+    private long pauseStartedMillis;
     private int lastTick;
     private BbnorsPanel panel;
     private NavigationButton navButton;
+    private ExecutorService control;
 
     @Provides
     BbnorsConfig getConfig(ConfigManager configManager) {
@@ -95,32 +114,34 @@ public class BbnorsPlugin extends Plugin {
 
     @Override
     protected void startUp() {
-        gameClient = new RuneLiteGameClient(client, itemManager);
+        gameClient = new RuneLiteGameClient(client, itemManager, clientThread);
         lastTick = -1;
+        control = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "bbnors-control");
+            t.setDaemon(true);
+            return t;
+        });
 
-        // Discover scripts from the classpath (ServiceLoader)
         registry = new ScriptRegistry();
         int found = registry.discover(getClass().getClassLoader());
-
-        System.out.println("[bbnors] Plugin started — GameClient adapter is live.");
-        System.out.println("[bbnors] Discovered " + found + " script(s):");
+        System.out.println("[bbnors] Plugin started (bbnors by notkashez). Discovered " + found + " script(s):");
         for (ScriptRegistry.Entry e : registry.list()) {
-            System.out.println("[bbnors]   " + e);
-        }
-        if (found == 0) {
-            System.out.println("[bbnors]   (none — add script jars to the classpath)");
+            System.out.println("[bbnors]   " + e + (e.enabled() ? "" : "  [hidden: enabled=false]"));
         }
 
-        // ---- sidebar panel ----
         panel = new BbnorsPanel();
-        panel.setCallbacks(this::startScript, this::stopScript);
-        panel.loadScripts(registry.list());
+        panel.setCallbacks(new BbnorsPanel.Callbacks() {
+            @Override public void start(String id) { control.execute(() -> startScript(id)); }
+            @Override public void stop() { control.execute(BbnorsPlugin.this::stopScript); }
+            @Override public void pause() { control.execute(BbnorsPlugin.this::pauseScript); }
+            @Override public void resume() { control.execute(BbnorsPlugin.this::resumeScript); }
+        });
+        panel.loadScripts(registry.visible());
+        panel.setStatus(null);
 
-        // 16x16 icon for the sidebar — simple green "B" on transparent background
         BufferedImage icon = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
         java.awt.Graphics2D g = icon.createGraphics();
-        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
-                java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
         g.setColor(new java.awt.Color(100, 200, 100));
         g.setFont(new java.awt.Font("SansSerif", java.awt.Font.BOLD, 14));
         g.drawString("B", 2, 13);
@@ -134,24 +155,23 @@ public class BbnorsPlugin extends Plugin {
                 .build();
         clientToolbar.addNavigation(navButton);
 
-        // If the config already has running=true (e.g. restored from last session), start it
         if (config.running() && !config.scriptId().isBlank()) {
-            startScript(config.scriptId());
+            control.execute(() -> startScript(config.scriptId()));
         }
     }
 
     @Override
     protected void shutDown() {
         stopScript();
+        if (control != null) {
+            control.shutdownNow();
+            control = null;
+        }
         if (navButton != null) {
             clientToolbar.removeNavigation(navButton);
             navButton = null;
         }
         panel = null;
-        if (engine != null) {
-            engine.close();
-            engine = null;
-        }
         gameClient = null;
         registry = null;
         System.out.println("[bbnors] Plugin stopped.");
@@ -161,162 +181,170 @@ public class BbnorsPlugin extends Plugin {
 
     @Subscribe
     public void onConfigChanged(ConfigChanged event) {
-        if (!CONFIG_GROUP.equals(event.getGroup())) {
+        if (!CONFIG_GROUP.equals(event.getGroup()) || control == null) {
             return;
         }
         switch (event.getKey()) {
-            case "running" -> {
-                if (config.running()) {
-                    startScript(config.scriptId());
-                } else {
-                    stopScript();
-                }
-            }
-            case "scriptId" -> {
-                // If currently running, restart with the new script
-                if (config.running() && runner != null) {
-                    System.out.println("[bbnors] Script ID changed — restarting...");
-                    stopScript();
-                    startScript(config.scriptId());
-                }
-            }
+            case "running" -> control.execute(() -> {
+                if (config.running()) startScript(config.scriptId());
+                else stopScript();
+            });
+            case "scriptId" -> control.execute(() -> {
+                if (config.running() && runner != null) startScript(config.scriptId());
+            });
+            default -> { }
         }
     }
 
-    // ------------------------------------------------------------------ game tick
+    // ------------------------------------------------------------------ client ticks
+
+    /** Every client frame (~20 ms): keep the cached camera angles fresh. */
+    @Subscribe
+    public void onClientTick(ClientTick event) {
+        if (gameClient != null) {
+            gameClient.onClientTick();
+        }
+    }
 
     @Subscribe
     public void onGameTick(GameTick event) {
         int currentTick = client.getTickCount();
-        if (currentTick != lastTick) {
-            lastTick = currentTick;
-
-            // Snapshot client-thread-only data (inventory, equipment, bank) so the
-            // script daemon thread can read them without triggering AssertionError.
-            // This MUST run before anything that reads container data this tick.
-            gameClient.snapshot();
-
-            // Update panel stats every 5 ticks (~3 seconds)
-            if (panel != null && runner != null && currentTick % 5 == 0) {
-                ScriptRunner.State state = runner.state();
-                if (state == ScriptRunner.State.RUNNING) {
-                    panel.updateRunnerStats(runner.loops(), runner.errors(), runner.meanLoopMillis());
-                } else if (state == ScriptRunner.State.FAILED || state == ScriptRunner.State.STOPPED) {
-                    // Script ended on its own — update the panel
-                    panel.setActiveScript(activeScriptId, state);
-                }
-            }
-
-            // Run the adapter diagnostic every 10 ticks (~6 seconds) if enabled
-            if (config.diagnostic() && currentTick % 10 == 0) {
-                AdapterDiagnostic.run(gameClient);
-            }
-
-            // Update the RobotBackend origin so mouse coordinates stay accurate
-            // even if the RuneLite window is moved
-            updateInputOrigin();
+        if (currentTick == lastTick || gameClient == null) {
+            return;
         }
+        lastTick = currentTick;
+
+        // World snapshot for the script thread. MUST run before anything reads this tick's data.
+        gameClient.snapshot();
+
+        if (panel != null) {
+            panel.setStatus(currentStatus());
+        }
+        if (config.diagnostic() && currentTick % 10 == 0) {
+            AdapterDiagnostic.run(gameClient);
+        }
+        updateInputOrigin();
     }
 
-    // ------------------------------------------------------------------ script lifecycle
+    // ------------------------------------------------------------------ script lifecycle (control thread)
 
-    private void startScript(String scriptId) {
+    private synchronized void startScript(String scriptId) {
         if (scriptId == null || scriptId.isBlank()) {
-            System.out.println("[bbnors] No script ID set — enter one in the config panel.");
-            System.out.println("[bbnors] Available: " + registry.ids());
+            System.out.println("[bbnors] No script selected. Available: " + registry.ids());
             return;
         }
-
         if (registry.find(scriptId).isEmpty()) {
-            System.out.println("[bbnors] Unknown script '" + scriptId + "'.");
-            System.out.println("[bbnors] Available: " + registry.ids());
+            System.out.println("[bbnors] Unknown script '" + scriptId + "'. Available: " + registry.ids());
             return;
         }
-
-        // Stop any currently running script
         stopScript();
-
         try {
-            // Create the interaction engine (RobotBackend for real OS-level input)
             Point origin = getClientOrigin();
-            RobotBackend backend = new RobotBackend(origin);
-
-            Config engineConfig = Config.defaults(InteractionEngine.schema()
-                    .registerAll(ScriptSettings.class));
-
+            backend = new RobotBackend(origin);
+            Config engineConfig = Config.defaults(InteractionEngine.schema().registerAll(ScriptSettings.class));
             engine = InteractionEngine.builder(SystemClock.withSpinTail(0), backend)
                     .camera(gameClient.camera())
-                    .initialMouse(new Vec2(origin.x + 380, origin.y + 250))
+                    .initialMouse(currentMouse(origin))
                     .config(engineConfig)
                     .build();
 
-            // Create a fresh script instance and wire up the context
             Script script = registry.create(scriptId);
             Rng rng = new Rng(System.nanoTime() ^ 0x5DEECE66DL);
             ScriptContext ctx = new ScriptContext(gameClient, engine, rng, script.name());
-            runner = new ScriptRunner(script, ctx, engineConfig);
+            ScriptRunner r = new ScriptRunner(script, ctx, engineConfig);
 
+            activeScript = script;
+            activeCtx = ctx;
             activeScriptId = scriptId;
-            // Note: no snapshot() here — startScript runs on the AWT EDT, not the
-            // client thread, so client-thread-only calls would crash. The first
-            // loop iteration may see a null player; ScriptRunner's retry logic
-            // handles that, and onGameTick populates the snapshot within ~600ms.
-            runner.start();
-
-            System.out.println("[bbnors] Started script: " + script.name()
-                    + " (id=" + scriptId + ")");
-
-            if (panel != null) {
-                panel.setActiveScript(scriptId, ScriptRunner.State.RUNNING);
-            }
-
+            startedAtMillis = System.currentTimeMillis();
+            pausedMillis = 0;
+            pauseStartedMillis = 0;
+            runner = r;
+            // No snapshot() here: this is not the client thread. The first loop may see a null
+            // player; ScriptRunner retries, and onGameTick fills the snapshot within ~600 ms.
+            r.start();
+            System.out.println("[bbnors] Started script: " + script.name() + " (id=" + scriptId + ")");
         } catch (AWTException e) {
-            System.out.println("[bbnors] ERROR: Cannot create Robot for input delivery — "
-                    + "headless environment? " + e.getMessage());
+            System.out.println("[bbnors] ERROR: Cannot create Robot for input delivery — headless? " + e.getMessage());
         } catch (Exception e) {
             System.out.println("[bbnors] ERROR starting script '" + scriptId + "': " + e.getMessage());
             e.printStackTrace();
         }
+        if (panel != null) panel.setStatus(currentStatus());
     }
 
-    private void stopScript() {
-        if (runner != null) {
-            ScriptRunner.State state = runner.state();
+    private synchronized void stopScript() {
+        ScriptRunner r = runner;
+        if (r != null) {
+            ScriptRunner.State state = r.state();
             if (state == ScriptRunner.State.RUNNING || state == ScriptRunner.State.PAUSED) {
-                runner.stop();
+                r.stop();
                 try {
-                    runner.join(3000);
+                    r.join(3000);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }
             System.out.println("[bbnors] Stopped script: " + activeScriptId
-                    + " (state=" + runner.state()
-                    + ", loops=" + runner.loops()
-                    + ", errors=" + runner.errors()
-                    + ", avgLoop=" + String.format("%.1f", runner.meanLoopMillis()) + "ms)");
-            if (runner.failure() != null) {
-                System.out.println("[bbnors] Script failure: " + runner.failure());
-                runner.failure().printStackTrace();
+                    + " (state=" + r.state() + ", loops=" + r.loops() + ", errors=" + r.errors()
+                    + ", avgLoop=" + String.format("%.1f", r.meanLoopMillis()) + "ms)");
+            if (r.failure() != null) {
+                System.out.println("[bbnors] Script failure: " + r.failure());
+                r.failure().printStackTrace();
             }
-            runner = null;
-            activeScriptId = null;
         }
+        runner = null;
+        activeScript = null;
+        activeCtx = null;
+        activeScriptId = null;
         if (engine != null) {
             engine.close();
             engine = null;
         }
-        if (panel != null) {
-            panel.setActiveScript(null, null);
+        backend = null;
+        if (panel != null) panel.setStatus(null);
+    }
+
+    private synchronized void pauseScript() {
+        ScriptRunner r = runner;
+        if (r != null && r.state() == ScriptRunner.State.RUNNING) {
+            r.pause();
+            pauseStartedMillis = System.currentTimeMillis();
         }
+        if (panel != null) panel.setStatus(currentStatus());
+    }
+
+    private synchronized void resumeScript() {
+        ScriptRunner r = runner;
+        if (r != null) {
+            r.resume();
+            if (pauseStartedMillis > 0) {
+                pausedMillis += System.currentTimeMillis() - pauseStartedMillis;
+                pauseStartedMillis = 0;
+            }
+        }
+        if (panel != null) panel.setStatus(currentStatus());
+    }
+
+    private BbnorsPanel.Status currentStatus() {
+        ScriptRunner r = runner;
+        Script s = activeScript;
+        ScriptContext ctx = activeCtx;
+        if (r == null || s == null) return null;
+        ScriptRunner.State st = r.state();
+        if (st == ScriptRunner.State.RUNNING && pauseStartedMillis > 0) st = ScriptRunner.State.PAUSED;
+        long now = System.currentTimeMillis();
+        long paused = pausedMillis + (pauseStartedMillis > 0 ? now - pauseStartedMillis : 0);
+        String text = ctx != null && !ctx.status().isBlank() ? ctx.status() : s.status();
+        String name = registry != null && activeScriptId != null
+                ? registry.find(activeScriptId).map(ScriptRegistry.Entry::name).orElse(s.name()) : s.name();
+        return new BbnorsPanel.Status(activeScriptId, name, st, now - startedAtMillis - paused,
+                r.loops(), r.errors(), r.meanLoopMillis(), text);
     }
 
     // ------------------------------------------------------------------ helpers
 
-    /**
-     * Gets the top-left corner of the RuneLite canvas on screen, so RobotBackend
-     * can translate client-relative coordinates to absolute screen coordinates.
-     */
+    /** Top-left of the game canvas on screen, so RobotBackend can turn canvas coords into screen coords. */
     private Point getClientOrigin() {
         try {
             Canvas canvas = client.getCanvas();
@@ -329,32 +357,37 @@ public class BbnorsPlugin extends Plugin {
         return new Point(0, 0);
     }
 
-    /**
-     * Updates the RobotBackend's origin if the window has moved. Called every game tick
-     * so mouse coordinates stay accurate.
-     */
+    /** Where the real cursor is, in canvas coordinates (so the first movement starts from there). */
+    private static Vec2 currentMouse(Point origin) {
+        try {
+            java.awt.PointerInfo pi = java.awt.MouseInfo.getPointerInfo();
+            if (pi != null) {
+                Point p = pi.getLocation();
+                return new Vec2(p.x - origin.x, p.y - origin.y);
+            }
+        } catch (Exception ignored) {
+        }
+        return new Vec2(380, 250);
+    }
+
+    /** Fixes the "window moved after start" offset: re-reads the canvas position every tick. */
     private void updateInputOrigin() {
-        if (engine == null) return;
-        // The engine's mouse controller uses the backend, which is a RobotBackend
-        // We update origin through the engine's internals would be invasive, so we
-        // rely on the origin being set at start and the window not moving much.
-        // A proper fix would expose setOrigin on the engine or backend.
-        // For now this is a known limitation — restart the script if you move the window.
+        RobotBackend b = backend;
+        if (b != null) {
+            b.setOrigin(getClientOrigin());
+        }
     }
 
     // ------------------------------------------------------------------ accessors (for tests / extensions)
 
-    /** Returns the bbnors GameClient adapter. */
     public GameClient gameClient() {
         return gameClient;
     }
 
-    /** Returns the script registry (available scripts). */
     public ScriptRegistry registry() {
         return registry;
     }
 
-    /** Returns the active script runner, or null if no script is running. */
     public ScriptRunner runner() {
         return runner;
     }

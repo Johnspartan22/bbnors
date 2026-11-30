@@ -27,12 +27,37 @@ import java.util.function.Supplier;
  */
 public final class ScriptRegistry {
 
-    /** Catalogue entry. */
+    /** Catalogue entry: everything from the script's {@link ScriptManifest}. */
     public record Entry(String id, String name, String description, String version, String author,
-                        String category, Class<? extends Script> type, Supplier<? extends Script> factory) {
+                        String category, List<String> requirements, String startLocation, List<String> tags,
+                        boolean members, boolean enabled,
+                        Class<? extends Script> type, Supplier<? extends Script> factory) {
+
+        public Entry {
+            requirements = List.copyOf(requirements);
+            tags = List.copyOf(tags);
+        }
+
+        /** "by notkashez", or "" if no author is set. */
+        public String byline() {
+            return author.isBlank() ? "" : "by " + author;
+        }
+
+        /** True if {@code query} (case-insensitive) appears in the id, name, description, author, category or tags. */
+        public boolean matches(String query) {
+            if (query == null || query.isBlank()) return true;
+            String q = query.toLowerCase(Locale.ROOT).trim();
+            return id.contains(q) || name.toLowerCase(Locale.ROOT).contains(q)
+                    || description.toLowerCase(Locale.ROOT).contains(q)
+                    || author.toLowerCase(Locale.ROOT).contains(q)
+                    || category.toLowerCase(Locale.ROOT).contains(q)
+                    || tags.stream().anyMatch(t -> t.toLowerCase(Locale.ROOT).contains(q));
+        }
+
         @Override
         public String toString() {
-            return id + " (" + name + " " + version + ")" + (description.isEmpty() ? "" : ": " + description);
+            return id + " (" + name + " " + version + (author.isBlank() ? "" : " by " + author) + ")"
+                    + (description.isEmpty() ? "" : ": " + description);
         }
     }
 
@@ -77,6 +102,22 @@ public final class ScriptRegistry {
         return out;
     }
 
+    /** Entries with {@code enabled = true}, sorted by category then name (what the panel shows). */
+    public synchronized List<Entry> visible() {
+        List<Entry> out = new ArrayList<>();
+        for (Entry e : entries.values()) {
+            if (e.enabled()) out.add(e);
+        }
+        out.sort(Comparator.comparing((Entry e) -> e.category().toLowerCase(Locale.ROOT))
+                .thenComparing(e -> e.name().toLowerCase(Locale.ROOT)));
+        return out;
+    }
+
+    /** Distinct categories of the visible entries, sorted. */
+    public synchronized List<String> categories() {
+        return visible().stream().map(Entry::category).distinct().sorted().toList();
+    }
+
     public synchronized List<String> ids() {
         return list().stream().map(Entry::id).toList();
     }
@@ -95,7 +136,13 @@ public final class ScriptRegistry {
             throw new IllegalArgumentException("script id must match [a-z0-9][a-z0-9-]*: '" + id + "' (" + type.getName() + ")");
         }
         String name = m != null && !m.name().isEmpty() ? m.name() : type.getSimpleName();
-        return new Entry(id, name, m != null ? m.description() : "", m != null ? m.version() : "",
-                m != null ? m.author() : "", m != null ? m.category() : "", type, factory);
+        if (m == null) {
+            return new Entry(id, name, "", "", "", ScriptManifest.Category.OTHER, List.of(), "", List.of(),
+                    false, true, type, factory);
+        }
+        return new Entry(id, name, m.description(), m.version(), m.author(),
+                m.category().isBlank() ? ScriptManifest.Category.OTHER : m.category(),
+                List.of(m.requirements()), m.startLocation(), List.of(m.tags()), m.members(), m.enabled(),
+                type, factory);
     }
 }

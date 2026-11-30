@@ -61,6 +61,55 @@ public interface GameClient {
     /** Minimap position of a tile, or {@code null} if outside the minimap. */
     Vec2 tileToMinimap(Tile tile);
 
+    // ------------------------------------------------------------------ added 2026-11-29 (all optional)
+
+    /**
+     * Returns the newest snapshot of the same in-game entity, or {@code e} itself if the backend
+     * keeps live objects (the simulator) or the entity is gone. Use it when holding on to an
+     * entity across ticks and you need its current position / screen bounds / animation.
+     */
+    default <T extends Entity> T refresh(T e) {
+        return e;
+    }
+
+    /**
+     * How many consecutive game ticks the local player has been idle (no animation, not moving).
+     * 0 means the player is busy right now. Debounces the gaps between combat swings and between
+     * chopping animations: "idle for 3+ ticks" is a reliable "finished" signal.
+     */
+    default int idleTicks() {
+        // Backends without per-tick tracking (the simulator) report "idle" as "idle for a long time".
+        Player p = localPlayer();
+        return p != null && p.idle() ? 100 : 0;
+    }
+
+    /** Run energy 0..100, or -1 if unknown. */
+    default int runEnergy() {
+        return -1;
+    }
+
+    /** Whether run mode is switched on. */
+    default boolean runEnabled() {
+        return false;
+    }
+
+    /** Tile the player is currently walking to (the red flag), or {@code null}. */
+    default Tile walkDestination() {
+        return null;
+    }
+
+    /** Whether {@code t} is inside the currently loaded map region (local pathfinding works there). */
+    default boolean loaded(Tile t) {
+        return true;
+    }
+
+    /** Minimap positions of many tiles at once (null entries for tiles off the minimap). Backends that pay per call should override. */
+    default List<Vec2> tilesToMinimap(List<Tile> tiles) {
+        List<Vec2> out = new java.util.ArrayList<>(tiles.size());
+        for (Tile t : tiles) out.add(tileToMinimap(t));
+        return out;
+    }
+
     /**
      * Extension point for backend-specific capabilities (skills, varbits, chat, prayers, ...)
      * that are not part of the core contract. Backends return an implementation of

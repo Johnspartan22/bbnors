@@ -21,12 +21,24 @@ import java.util.function.Supplier;
  * <p>Algorithm for {@link #click(Supplier, String, String)}:
  * <ol>
  *   <li>Move into the (live) target area with the configured movement profile.</li>
- *   <li>If the left-click (hover) entry already is the wanted action, left-click.</li>
+ *   <li>Give the client a moment to update its hover text, then: if the left-click (hover) entry
+ *       is the wanted action, left-click.</li>
  *   <li>Otherwise right-click, wait for the menu, move to the wanted row and left-click it. If the
  *       row is missing, choose "Cancel" so the menu is not left open.</li>
  * </ol>
- * Every step is a separate engine operation, so other channels (keyboard, camera) stay usable and
- * a script stop cancels cleanly between steps.
+ *
+ * <p><b>2026-11-29 changes:</b>
+ * <ul>
+ *   <li>Entities are re-resolved every frame through {@link org.bbnors.api.model.GameClient#refresh}
+ *       so the mouse follows the <i>current</i> screen position (snapshot wrappers never change).
+ *       Before this, bounds were frozen at the tick the entity was queried, and after a camera
+ *       turn {@code onScreen()} was still the old value, so off-screen targets always failed.</li>
+ *   <li>The hover check waits up to ~150 ms for the client to update the hover entry; reading it
+ *       the instant the mouse arrives often returned the entry for the previous cursor spot,
+ *       forcing needless right-clicks.</li>
+ *   <li>{@link #interact} retries once if the first attempt did not find the action (e.g. the
+ *       cursor landed on a gap in a tree's model).</li>
+ * </ul>
  */
 public final class Interactions {
 
@@ -59,37 +71,63 @@ public final class Interactions {
 
     /**
      * Performs {@code action} on an entity. If it is off screen, the camera is turned towards it
-     * first. Returns false if the entity is invalid, does not offer the action, cannot be brought
-     * on screen, or the menu did not contain the action.
+     * first. Returns false if the entity is gone, does not offer the action, cannot be brought on
+     * screen, or the menu did not contain the action (after one retry).
      */
     public boolean interact(Entity e, String action) {
-        if (e == null || !e.valid() || !e.hasAction(action)) {
+        if (e == null) {
             return false;
         }
-        if (!e.onScreen()) {
-            camera.turnTo(e.tile());
-            if (!e.onScreen()) {
+        Entity cur = state.client().refresh(e);
+        if (!cur.valid() || !cur.hasAction(action)) {
+            return false;
+        }
+        if (!cur.onScreen()) {
+            camera.turnTo(cur.tile());
+            // The snapshot is rebuilt every tick: wait for one that shows it on screen.
+            boolean visible = engine.waitUntil(() -> state.client().refresh(e).onScreen())
+                    .timeout(Duration.ofMillis(1500)).poll(Duration.ofMillis(60)).test();
+            if (!visible) {
                 LOG.debug(() -> e.name() + " still off screen after camera turn");
                 return false;
             }
         }
-        AtomicReference<Rect> last = new AtomicReference<>(e.screenBounds());
-        Supplier<Rect> live = () -> {
-            Rect r = e.valid() ? e.screenBounds() : null;
-            if (r != null) {
-                last.set(r);
+        String target = cur.name();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            AtomicReference<Rect> last = new AtomicReference<>(state.client().refresh(e).screenBounds());
+            Supplier<Rect> live = () -> {
+                Entity now = state.client().refresh(e);
+                Rect r = now.valid() ? now.screenBounds() : null;
+                if (r != null) {
+                    last.set(r);
+                }
+                return last.get();
+            };
+            if (last.get() == null) {
+                return false;
             }
-            return last.get();
-        };
-        return click(live, action, e.name());
+            if (click(live, action, target)) {
+                return true;
+            }
+            if (!state.client().refresh(e).valid()) {
+                return false;
+            }
+            sleepProfile(TimingProfiles.ACTION_REACTION);
+        }
+        return false;
     }
 
     /** Menu-aware click on an arbitrary screen area (inventory slot, widget, ...). */
     public boolean click(Supplier<Rect> area, String action, String target) {
         engine.mouse().moveTo(area, profile).await();
         MenuModel menu = state.client().menu();
-        Optional<MenuEntry> hover = menu.hovered();
-        if (hover.isPresent() && hover.get().matches(action, target)) {
+        // The client recomputes hover entries once per frame: give it a couple of frames.
+        boolean hoverOk = engine.waitUntil(() -> {
+                    Optional<MenuEntry> h = menu.hovered();
+                    return h.isPresent() && h.get().matches(action, target);
+                })
+                .timeout(Duration.ofMillis(150)).poll(Duration.ofMillis(25)).test();
+        if (hoverOk) {
             engine.mouse().click(MouseButton.LEFT).await();
             return true;
         }
@@ -101,8 +139,8 @@ public final class Interactions {
         sleepProfile(TimingProfiles.MOUSE_MENU_READ); // a menu has to be read before choosing
         Optional<MenuEntry> entry = menu.entries().stream().filter(m -> m.matches(action, target)).findFirst();
         if (entry.isEmpty()) {
-            entry = menu.entries().stream().filter(m -> m.action().equalsIgnoreCase("Cancel")).findFirst();
-            entry.ifPresent(c -> engine.mouse().moveAndClick(() -> c.bounds().inset(2), MouseButton.LEFT, profile).await());
+            LOG.debug(() -> "'" + action + " " + target + "' not in menu " + menu.entries());
+            closeMenu(menu);
             return false;
         }
         Rect row = entry.get().bounds();
@@ -112,9 +150,29 @@ public final class Interactions {
         return true;
     }
 
-    /** Plain left click in an area (no menu check), e.g. a button. */
+    /** Left-clicks an area only if the hover entry matches; never right-clicks. */
+    public boolean clickIfHover(Supplier<Rect> area, String action, String target) {
+        engine.mouse().moveTo(area, profile).await();
+        MenuModel menu = state.client().menu();
+        boolean hoverOk = engine.waitUntil(() -> menu.hovered().map(h -> h.matches(action, target)).orElse(false))
+                .timeout(Duration.ofMillis(200)).poll(Duration.ofMillis(25)).test();
+        if (hoverOk) {
+            engine.mouse().click(MouseButton.LEFT).await();
+        }
+        return hoverOk;
+    }
+
+    /** Plain left click in an area (no menu check), e.g. a button or a minimap spot. */
     public void leftClick(Supplier<Rect> area) {
         engine.mouse().moveAndClick(area, MouseButton.LEFT, profile).await();
+    }
+
+    /** Closes an open context menu with "Cancel" (or by moving away if Cancel is missing). */
+    public void closeMenu(MenuModel menu) {
+        Optional<MenuEntry> cancel = menu.entries().stream().filter(m -> m.action().equalsIgnoreCase("Cancel")).findFirst();
+        if (cancel.isPresent()) {
+            engine.mouse().moveAndClick(() -> cancel.get().bounds().inset(2), MouseButton.LEFT, profile).await();
+        }
     }
 
     private void sleepProfile(String name) {

@@ -3,6 +3,7 @@ package org.bbnors.runelite;
 import net.runelite.api.Client;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.TileItem;
+import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.client.game.ItemManager;
 
@@ -10,59 +11,55 @@ import org.bbnors.api.model.GroundItem;
 import org.bbnors.api.model.Tile;
 import org.bbnors.core.geom.Rect;
 
+import java.awt.Rectangle;
 import java.util.List;
 
 /**
- * Adapts a RuneLite {@link TileItem} to bbnors's {@link GroundItem}.
+ * Adapts a RuneLite {@link TileItem}. Constructed on the client thread only.
  *
- * <p><b>Learning notes:</b> Ground items in OSRS are items lying on tiles. They can be
- * visible to everyone or only to the player who dropped them, depending on how long ago
- * they were dropped. RuneLite gives us the TileItem (ID, quantity) and the Tile it sits on.
- * We look up the item name from the cache via ItemManager.
- *
- * <p><b>Thread safety:</b> All data is eagerly cached at construction time. Must only be
- * constructed on the client thread (during {@link RuneLiteGameClient#snapshot()}).
+ * <p>{@link #valid()} is live: false once the item is picked up (by anyone) or despawns, so
+ * {@code waitUntil(() -> !item.valid())} returns as soon as the pickup happens instead of running
+ * into its timeout.
  */
-final class RuneLiteGroundItem implements GroundItem {
+final class RuneLiteGroundItem implements GroundItem, RuneLiteEntity {
 
+    private final TileItem item;
+    private final RuneLiteGameClient gameClient;
     private final int cachedId;
     private final String cachedName;
     private final Tile cachedTile;
     private final Rect cachedScreenBounds;
     private final int cachedQuantity;
-    private final boolean cachedValid;
 
-    RuneLiteGroundItem(TileItem item, net.runelite.api.Tile tile, Client client, ItemManager itemManager) {
+    RuneLiteGroundItem(TileItem item, net.runelite.api.Tile tile, Client client, ItemManager itemManager,
+                       RuneLiteGameClient gameClient, Rectangle viewport) {
+        this.item = item;
+        this.gameClient = gameClient;
         this.cachedId = item.getId();
         this.cachedQuantity = item.getQuantity();
 
-        // name from cache
         ItemComposition comp = itemManager.getItemComposition(item.getId());
         this.cachedName = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
 
-        // tile — tile.getWorldLocation() may assert client thread
         WorldPoint wp = tile.getWorldLocation();
         this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
 
-        // screen bounds — eagerly compute from tile position
-        net.runelite.api.coords.LocalPoint lp = tile.getLocalLocation();
+        Rect bounds = null;
+        LocalPoint lp = tile.getLocalLocation();
         if (lp != null) {
-            int plane = wp != null ? wp.getPlane() : client.getPlane();
-            net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(
-                    client, lp, plane);
-            if (canvas != null) {
-                this.cachedScreenBounds = new org.bbnors.core.geom.Rect(
-                        canvas.getX() - 8, canvas.getY() - 6, 16, 12);
-            } else {
-                this.cachedScreenBounds = null;
+            int plane = wp != null ? wp.getPlane() : 0;
+            net.runelite.api.Point canvas = net.runelite.api.Perspective.localToCanvas(client, lp, plane);
+            if (canvas != null && (viewport == null || viewport.contains(canvas.getX(), canvas.getY()))) {
+                // Items are drawn on the floor around the tile centre: a small target there.
+                bounds = new Rect(canvas.getX() - 6, canvas.getY() - 5, 12, 10);
             }
-        } else {
-            this.cachedScreenBounds = null;
         }
+        this.cachedScreenBounds = bounds;
+    }
 
-        // valid — check if the item is still on this tile
-        List<TileItem> items = tile.getGroundItems();
-        this.cachedValid = items != null && items.contains(item);
+    @Override
+    public Object raw() {
+        return item;
     }
 
     @Override
@@ -95,8 +92,9 @@ final class RuneLiteGroundItem implements GroundItem {
         return cachedQuantity;
     }
 
+    /** Live: true while the item is still on the ground. */
     @Override
     public boolean valid() {
-        return cachedValid;
+        return gameClient.latest(item) != null;
     }
 }
