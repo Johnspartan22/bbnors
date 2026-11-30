@@ -4,7 +4,6 @@ import net.runelite.api.Client;
 import net.runelite.api.CollisionData;
 import net.runelite.api.Constants;
 import net.runelite.api.GameState;
-import net.runelite.api.InventoryID;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.Scene;
 import net.runelite.api.Tile;
@@ -12,7 +11,7 @@ import net.runelite.api.TileItem;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
-import net.runelite.api.widgets.ComponentID;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
@@ -64,7 +63,6 @@ import java.util.Optional;
  * fires; if the script read the new tick number before the snapshot was rebuilt, GameState
  * would cache the previous tick's lists for the whole new tick.
  */
-@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 public final class RuneLiteGameClient implements GameClient {
 
     private static final int VARP_RUN = 173;
@@ -222,11 +220,11 @@ public final class RuneLiteGameClient implements GameClient {
         Map<Object, Entity> live = new IdentityHashMap<>();
 
         // ---- containers ----
-        snapshotInventory = containerToItems(InventoryID.INVENTORY);
-        snapshotEquipment = containerToItems(InventoryID.EQUIPMENT);
-        Widget bankWidget = client.getWidget(ComponentID.BANK_CONTAINER);
+        snapshotInventory = containerToItems(net.runelite.api.gameval.InventoryID.INV);
+        snapshotEquipment = containerToItems(net.runelite.api.gameval.InventoryID.WORN);
+        Widget bankWidget = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
         snapshotBankOpen = bankWidget != null && !bankWidget.isHidden();
-        snapshotBank = snapshotBankOpen ? containerToItems(InventoryID.BANK) : Collections.emptyList();
+        snapshotBank = snapshotBankOpen ? containerToItems(net.runelite.api.gameval.InventoryID.BANK) : Collections.emptyList();
 
         // ---- run ----
         runEnergy = client.getEnergy() / 100;
@@ -387,7 +385,7 @@ public final class RuneLiteGameClient implements GameClient {
         return snapshotBank;
     }
 
-    private List<Item> containerToItems(InventoryID id) {
+    private List<Item> containerToItems(int id) {
         ItemContainer container = client.getItemContainer(id);
         if (container == null) return Collections.emptyList();
         net.runelite.api.Item[] raw = container.getItems();

@@ -1,6 +1,6 @@
 # bbnors Handoff Document
 
-> **Last updated:** 2026-11-29  
+> **Last updated:** 2026-11-30 (Script Lab, action tracking, overlays — see docs/SCRIPT_LAB.md)  
 > **Repo:** github.com/Johnspartan22/bbnors (branch `main`)  
 > **Java:** 21, Gradle 8.x  
 > **Status:** Scripts can detect, move to, and click on entities. Core loop works end-to-end.
@@ -209,8 +209,9 @@ This is a separate project at `C:\Users\simon\bbnors-rl-plugin` that the setup s
 ## 6. What's NOT Working / Known Issues
 
 ### Current issues
-- **Deprecated API warning:** `RuneLiteMenuModel.java` uses a deprecated RuneLite API (`getMenuEntries()`). Compiles with a warning. The replacement API should be investigated.
-- **Window movement:** If the RuneLite window is moved after a script starts, mouse coordinates become offset. Workaround: restart the script. A proper fix would update the `RobotBackend` origin dynamically.
+- ~~Deprecated API warning~~ — fixed 2026-11-30: the adapter now uses `client.getMenu()`, `gameval.InterfaceID` and `gameval.InventoryID` and compiles against current RuneLite with `-Xlint:all -Werror` and no deprecation suppressions. (Note: RuneLite's own `ComponentID.BANK_DEPOSIT_INVENTORY` points at the *deposit worn items* button; the adapter finds the deposit-inventory button by its action text instead.)
+- ~~Window movement~~ — fixed 2026-11-29: the `RobotBackend` origin is refreshed every tick.
+- Script Lab / overlays / highlight: see `docs/SCRIPT_LAB.md` §6 for the real-client checklist (not yet run in a live client).
 - **First loop iteration:** The first loop iteration after `startScript()` may encounter a null player (before the first `onGameTick` fires, ~600ms). The ScriptRunner's retry logic handles this gracefully.
 
 ### Missing OSRS API areas (not yet implemented)

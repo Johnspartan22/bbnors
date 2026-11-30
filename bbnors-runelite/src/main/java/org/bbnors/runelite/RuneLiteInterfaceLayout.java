@@ -1,7 +1,7 @@
 package org.bbnors.runelite;
 
 import net.runelite.api.Client;
-import net.runelite.api.widgets.ComponentID;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 
 import org.bbnors.api.model.InterfaceLayout;
@@ -31,11 +31,10 @@ import java.awt.Rectangle;
  *       centred on the player's own minimap dot.</li>
  * </ul>
  */
-@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 final class RuneLiteInterfaceLayout implements InterfaceLayout {
 
     /** Bank-side inventory container: group 15 ("bankside"), child 3. */
-    private static final int BANK_INVENTORY_CONTAINER = (15 << 16) | 3;
+    private static final int BANK_INVENTORY_CONTAINER = InterfaceID.Bankside.ITEMS;
     private static final int BANK_GROUP = 12;
     private static final int MINIMAP_ORBS_GROUP = 160;
     private static final Rect FALLBACK_VIEWPORT = new Rect(4, 4, 512, 334);
@@ -57,7 +56,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect inventorySlot(int slot) {
         return bridge.call(() -> {
-            for (int id : new int[]{BANK_INVENTORY_CONTAINER, ComponentID.INVENTORY_CONTAINER}) {
+            for (int id : new int[]{BANK_INVENTORY_CONTAINER, InterfaceID.Inventory.ITEMS}) {
                 Widget c = client.getWidget(id);
                 if (c == null || c.isHidden()) continue;
                 Widget item = child(c, slot);
@@ -75,7 +74,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect bankSlot(int index) {
         return bridge.call(() -> {
-            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            Widget c = client.getWidget(InterfaceID.Bankmain.ITEMS);
             if (c == null || c.isHidden()) return null;
             Widget item = child(c, index);
             if (item == null || item.isHidden()) return null;
@@ -90,7 +89,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public int bankScrollDirection(int index) {
         return bridge.call(() -> {
-            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            Widget c = client.getWidget(InterfaceID.Bankmain.ITEMS);
             if (c == null || c.isHidden()) return 0;
             Widget item = child(c, index);
             if (item == null || item.isHidden()) return 0;
@@ -105,7 +104,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect bankItemsArea() {
         return bridge.call(() -> {
-            Widget c = client.getWidget(ComponentID.BANK_ITEM_CONTAINER);
+            Widget c = client.getWidget(InterfaceID.Bankmain.ITEMS);
             return c == null || c.isHidden() ? null : rect(c.getBounds());
         }, null);
     }
@@ -113,10 +112,13 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect bankDepositInventory() {
         return bridge.call(() -> {
-            Widget w = client.getWidget(ComponentID.BANK_DEPOSIT_INVENTORY);
-            if (w != null && !w.isHidden()) return rect(w.getBounds());
+            // NOTE: do NOT use ComponentID.BANK_DEPOSIT_INVENTORY: in current RuneLite it points at
+            // Bankmain.DEPOSITWORN (the "deposit worn items" button) and would bank your equipment.
+            // Prefer the button whose action text says what it does; fall back to DEPOSITINV.
             Widget a = findByAction(BANK_GROUP, "Deposit inventory");
-            return a != null ? rect(a.getBounds()) : null;
+            if (a != null) return rect(a.getBounds());
+            Widget w = client.getWidget(InterfaceID.Bankmain.DEPOSITINV);
+            return w != null && !w.isHidden() ? rect(w.getBounds()) : null;
         }, null);
     }
 
@@ -147,7 +149,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect minimap() {
         return bridge.call(() -> {
-            Widget w = client.getWidget(ComponentID.FIXED_VIEWPORT_MINIMAP_DRAW_AREA);
+            Widget w = client.getWidget(InterfaceID.Toplevel.MINIMAP);
             if (w != null && !w.isHidden()) return rect(w.getBounds());
             // Resizable modes: centre a 140x140 box on the player's own minimap position.
             net.runelite.api.Player p = client.getLocalPlayer();

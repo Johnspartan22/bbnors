@@ -86,6 +86,7 @@ public final class ChickenFighter extends TreeScript {
         Npc chicken = target(c).orElse(null);
         if (chicken == null) return 300;
         c.status("Attacking chicken");
+        c.actions().target(chicken); // highlight it for the whole fight, not just the click
         if (c.interact(chicken, "Attack")) {
             // 1) wait for the fight to actually start (walking there counts as progress)
             c.waitUntil(() -> c.player().interacting() || !chicken.valid())

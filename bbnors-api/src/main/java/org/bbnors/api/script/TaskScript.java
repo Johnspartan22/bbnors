@@ -45,7 +45,7 @@ public abstract class TaskScript implements Script {
         for (Task t : tasks) {
             if (t.accept(ctx)) {
                 current = t.name();
-                return t.execute(ctx);
+                return ctx.actions().step(t.name(), () -> t.execute(ctx));
             }
         }
         current = "idle";

@@ -14,4 +14,7 @@ public final class ScriptSettings {
             "Delay after a loop() exception before retrying.");
     public static final Setting<Integer> MIN_LOOP_DELAY_MS = Setting.ofInt("script.min-loop-delay-ms", 20, 0, 10000,
             "Lower bound applied to loop() return values; prevents accidental busy loops.");
+    public static final Setting<Integer> WATCHDOG_MS = Setting.ofInt("script.watchdog-ms", 60000, 0, 3_600_000,
+            "Fail the script if it shows no sign of life for this long (no ctx.sleep/waitUntil/API call). "
+                    + "Catches busy loops and Thread.sleep in threaded runs. 0 = off.");
 }

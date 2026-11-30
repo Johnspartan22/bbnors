@@ -1,5 +1,6 @@
 package org.bbnors.api.game;
 
+import org.bbnors.api.actions.ActionTracker;
 import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.Item;
 import org.bbnors.core.geom.Rect;
@@ -26,6 +27,10 @@ public final class Inventory {
     private final GameState state;
     private final Interactions interactions;
     private final InteractionEngine engine;
+
+    private ActionTracker actions() {
+        return interactions.actions();
+    }
 
     public Inventory(GameState state, Interactions interactions, InteractionEngine engine) {
         this.state = state;
@@ -108,19 +113,39 @@ public final class Inventory {
 
     /** Clicks {@code action} on the first {@code name} stack. Returns once the click is done (does not wait for the game). */
     public boolean interact(String name, String action) {
+        return actions().run("inventory", "Inventory.interact", action + " " + name, null, false,
+                () -> interactByName(name, action), name, action);
+    }
+
+    private boolean interactByName(String name, String action) {
         Optional<Item> item = first(name);
-        return item.isPresent() && interact(item.get(), action);
+        if (item.isEmpty()) {
+            actions().reason("no '" + name + "' in inventory");
+            return false;
+        }
+        return interactItem(item.get(), action);
     }
 
     /** Clicks {@code action} on a specific stack (slot). */
     public boolean interact(Item item, String action) {
+        return actions().run("inventory", "Inventory.interact", action + " " + (item == null ? "<null>" : item.name() + " (slot " + item.slot() + ")"),
+                null, false, () -> interactItem(item, action), item, action);
+    }
+
+    private boolean interactItem(Item item, String action) {
         // "Use" and "Examine" are added by the client to every item; they are not in the item's own action list.
         boolean builtIn = action.equalsIgnoreCase("Use") || action.equalsIgnoreCase("Examine");
-        if (item == null || (!builtIn && !item.hasAction(action))) {
+        if (item == null) {
+            actions().reason("item is null");
+            return false;
+        }
+        if (!builtIn && !item.hasAction(action)) {
+            actions().reason("'" + item.name() + "' has no action '" + action + "' (has " + item.actions() + ")");
             return false;
         }
         Rect slot = state.client().layout().inventorySlot(item.slot());
         if (slot == null) {
+            actions().reason("inventory slot " + item.slot() + " not visible (inventory tab closed?)");
             return false;
         }
         Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
@@ -134,11 +159,20 @@ public final class Inventory {
      * (item consumed, moved, equipped...). Use for Bury, Eat, Drink, Wield, Drop.
      */
     public boolean interactAndWait(String name, String action, Duration timeout) {
+        return actions().run("inventory", "Inventory.interactAndWait", action + " " + name + " (wait for change)", null, true,
+                () -> interactAndWaitImpl(name, action, timeout), name, action, timeout);
+    }
+
+    private boolean interactAndWaitImpl(String name, String action, Duration timeout) {
         List<Item> before = items();
+        int countBefore = count(name);
         if (!interact(name, action)) {
             return false;
         }
-        return waitForChange(before, timeout);
+        boolean changed = waitForChange(before, timeout);
+        actions().result(name + " " + countBefore + " -> " + count(name));
+        if (!changed) actions().reason("inventory did not change within " + timeout.toMillis() + " ms");
+        return changed;
     }
 
     /** Waits until the inventory differs from {@code before}. */
@@ -152,6 +186,11 @@ public final class Inventory {
 
     /** "Use" {@code item} on another inventory item (e.g. tinderbox on logs, knife on logs). */
     public boolean use(String item, String onItem) {
+        return actions().run("inventory", "Inventory.use", "Use " + item + " -> " + onItem, null, false,
+                () -> useImpl(item, onItem), item, onItem);
+    }
+
+    private boolean useImpl(String item, String onItem) {
         Optional<Item> src = first(item);
         Optional<Item> dst = first(i -> i.name().equalsIgnoreCase(onItem) && (src.isEmpty() || i.slot() != src.get().slot()));
         if (src.isEmpty() || dst.isEmpty() || !interact(src.get(), "Use")) {
@@ -170,6 +209,11 @@ public final class Inventory {
 
     /** "Use" {@code item} on a world entity (e.g. bones on an altar, ore on a furnace). */
     public boolean useOn(String item, Entity target) {
+        return actions().run("inventory", "Inventory.useOn", "Use " + item + " -> " + (target == null ? "<null>" : target.name()),
+                target, false, () -> useOnImpl(item, target), item, target);
+    }
+
+    private boolean useOnImpl(String item, Entity target) {
         Optional<Item> src = first(item);
         if (src.isEmpty() || target == null || !interact(src.get(), "Use")) {
             return false;
@@ -198,6 +242,18 @@ public final class Inventory {
      * @return number of drop clicks performed
      */
     public int dropAll(String... names) {
+        int[] clicks = new int[1];
+        actions().run("inventory", "Inventory.dropAll", "Drop all " + String.join(", ", names), null, true, () -> {
+            clicks[0] = dropAllImpl(names);
+            boolean gone = all(names).isEmpty();
+            actions().result(clicks[0] + " drop clicks, " + (gone ? "none left" : all(names).size() + " stacks left"));
+            if (!gone) actions().reason("still in inventory after 3 passes");
+            return gone;
+        }, (Object) names);
+        return clicks[0];
+    }
+
+    private int dropAllImpl(String... names) {
         int clicks = 0;
         for (int pass = 0; pass < 3; pass++) {
             List<Item> targets = new ArrayList<>(all(names));

@@ -42,39 +42,36 @@ final class ShapeUtil {
             Rectangle inter = b.intersection(clip);
             if (inter.isEmpty()) return null;
         }
-        // 1. A seed point inside the shape (and the clip), as close to the centre as possible.
-        double cx = b.getCenterX();
-        double cy = b.getCenterY();
-        if (!inside(s, clip, cx, cy)) {
-            double best = Double.MAX_VALUE;
-            double bx = Double.NaN;
-            double by = Double.NaN;
-            for (int i = 1; i < 10; i++) {
-                for (int j = 1; j < 10; j++) {
-                    double px = b.x + b.width * i / 10.0;
-                    double py = b.y + b.height * j / 10.0;
-                    if (inside(s, clip, px, py)) {
-                        double d = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-                        if (d < best) {
-                            best = d;
-                            bx = px;
-                            by = py;
-                        }
-                    }
-                }
+        // 1. Seed: the candidate point (centre first, then a 9x9 grid nearest-to-centre first) around
+        //    which the largest square fits. Convex shapes stop at the centre; concave ones (an "L",
+        //    a tree with a thin trunk) get a point deep inside instead of one on an edge.
+        double bcx = b.getCenterX();
+        double bcy = b.getCenterY();
+        int maxHalf = Math.max(1, Math.min(b.width, b.height) / 2);
+        int goodEnough = Math.max(1, Math.min(b.width, b.height) / 6);
+        java.util.List<double[]> cands = new java.util.ArrayList<>();
+        cands.add(new double[]{bcx, bcy});
+        for (int i = 1; i < 10; i++) {
+            for (int j = 1; j < 10; j++) {
+                cands.add(new double[]{b.x + b.width * i / 10.0, b.y + b.height * j / 10.0});
             }
-            if (Double.isNaN(bx)) return null;
-            cx = bx;
-            cy = by;
         }
-        // 2. Grow a square around the seed while it stays inside.
-        int lo = 0;
-        int hi = Math.max(1, Math.min(b.width, b.height) / 2);
-        while (lo < hi) {
-            int mid = (lo + hi + 1) / 2;
-            if (rectInside(s, clip, cx - mid, cy - mid, 2.0 * mid, 2.0 * mid)) lo = mid;
-            else hi = mid - 1;
+        cands.subList(1, cands.size()).sort(java.util.Comparator.comparingDouble(
+                p -> (p[0] - bcx) * (p[0] - bcx) + (p[1] - bcy) * (p[1] - bcy)));
+        double cx = Double.NaN;
+        double cy = Double.NaN;
+        int lo = -1;
+        for (double[] p : cands) {
+            if (!inside(s, clip, p[0], p[1])) continue;
+            int half = largestHalf(s, clip, p[0], p[1], maxHalf);
+            if (half > lo) {
+                lo = half;
+                cx = p[0];
+                cy = p[1];
+            }
+            if (lo >= goodEnough) break;
         }
+        if (Double.isNaN(cx) || lo < 1) return null; // nothing clickable with a safe margin
         double hw = Math.max(lo, 1);
         double hh = Math.max(lo, 1);
         // 3. Widen / heighten (trees are tall, chickens are wide).
@@ -84,6 +81,18 @@ final class ShapeUtil {
         hw = Math.max(1, hw - 1);
         hh = Math.max(1, hh - 1);
         return new Rect(cx - hw, cy - hh, 2 * hw, 2 * hh);
+    }
+
+    /** Largest half-size h (0..max) such that the 2h x 2h square around (x,y) is inside. */
+    private static int largestHalf(Shape s, Rectangle clip, double x, double y, int max) {
+        int lo = 0;
+        int hi = max;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (rectInside(s, clip, x - mid, y - mid, 2.0 * mid, 2.0 * mid)) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
     }
 
     private static boolean inside(Shape s, Rectangle clip, double x, double y) {

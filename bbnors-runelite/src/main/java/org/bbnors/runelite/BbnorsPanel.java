@@ -20,6 +20,7 @@ import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
 import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.JTabbedPane;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
@@ -70,8 +71,11 @@ public final class BbnorsPanel extends PluginPanel {
     }
 
     /** Snapshot of the running script for the status box. */
+    /**
+     * @param failure why the script failed / last loop error (with script line numbers for Lab scripts), or null
+     */
     public record Status(String scriptId, String scriptName, ScriptRunner.State state, long runtimeMillis,
-                         long loops, long errors, double avgLoopMillis, String statusText) { }
+                         long loops, long errors, double avgLoopMillis, String statusText, String failure) { }
 
     public static final String CREDIT = "by notkashez";
 
@@ -101,7 +105,14 @@ public final class BbnorsPanel extends PluginPanel {
     private Callbacks callbacks;
     private volatile Status status;
 
-    public BbnorsPanel() {
+    private final JLabel failureLabel = new JLabel(" ");
+    private final JTabbedPane tabs = new JTabbedPane();
+
+    /**
+     * @param lab    Script Lab tab content (may be null: tab omitted)
+     * @param apiLog API log tab content (may be null: tab omitted)
+     */
+    public BbnorsPanel(JPanel lab, JPanel apiLog) {
         super(false);
         setBackground(BG);
         setLayout(new BorderLayout());
@@ -109,23 +120,45 @@ public final class BbnorsPanel extends PluginPanel {
 
         JPanel top = column();
         top.add(header());
-        top.add(Box.createVerticalStrut(8));
-        top.add(filters());
         top.add(Box.createVerticalStrut(6));
         add(top, BorderLayout.NORTH);
 
-        add(listPane(), BorderLayout.CENTER);
+        // ---- "Scripts" tab: the installed (compiled-in) scripts ----
+        JPanel scripts = new JPanel(new BorderLayout());
+        scripts.setOpaque(false);
+        JPanel sTop = column();
+        sTop.add(Box.createVerticalStrut(6));
+        sTop.add(filters());
+        sTop.add(Box.createVerticalStrut(6));
+        scripts.add(sTop, BorderLayout.NORTH);
+        scripts.add(listPane(), BorderLayout.CENTER);
+        JPanel sBottom = column();
+        sBottom.add(Box.createVerticalStrut(6));
+        sBottom.add(detailsCard());
+        sBottom.add(Box.createVerticalStrut(6));
+        sBottom.add(controls());
+        scripts.add(sBottom, BorderLayout.SOUTH);
+
+        tabs.addTab("Scripts", scripts);
+        if (lab != null) tabs.addTab("Lab", lab);
+        if (apiLog != null) tabs.addTab("API log", apiLog);
+        add(tabs, BorderLayout.CENTER);
 
         JPanel bottom = column();
-        bottom.add(Box.createVerticalStrut(6));
-        bottom.add(detailsCard());
-        bottom.add(Box.createVerticalStrut(6));
-        bottom.add(controls());
         bottom.add(Box.createVerticalStrut(6));
         bottom.add(statusCard());
         add(bottom, BorderLayout.SOUTH);
 
         refreshButtons();
+    }
+
+    /** Selects the Lab tab (used after creating a script). */
+    public void showTab(String title) {
+        SwingUtilities.invokeLater(() -> {
+            for (int i = 0; i < tabs.getTabCount(); i++) {
+                if (tabs.getTitleAt(i).equals(title)) tabs.setSelectedIndex(i);
+            }
+        });
     }
 
     // ------------------------------------------------------------------ public API
@@ -157,6 +190,7 @@ public final class BbnorsPanel extends PluginPanel {
                 stateLabel.setForeground(TEXT_3);
                 statsLabel.setText(" ");
                 statusLabel.setText(" ");
+                failureLabel.setText(" ");
             } else {
                 stateLabel.setText("● " + s.state() + "  " + s.scriptName() + "  " + hms(s.runtimeMillis()));
                 stateLabel.setForeground(switch (s.state()) {
@@ -167,6 +201,7 @@ public final class BbnorsPanel extends PluginPanel {
                 });
                 statsLabel.setText(String.format("loops %d · errors %d · %.0f ms/loop", s.loops(), s.errors(), s.avgLoopMillis()));
                 statusLabel.setText(s.statusText() == null || s.statusText().isBlank() ? " " : "status: " + s.statusText());
+                failureLabel.setText(s.failure() == null ? " " : html("<span style='color:#d25a5a'>" + esc(s.failure()) + "</span>"));
             }
             refreshButtons();
             list.repaint();
@@ -263,7 +298,7 @@ public final class BbnorsPanel extends PluginPanel {
     private JPanel statusCard() {
         JPanel p = card();
         JPanel inner = column();
-        for (JLabel l : new JLabel[]{stateLabel, statsLabel, statusLabel}) {
+        for (JLabel l : new JLabel[]{stateLabel, statsLabel, statusLabel, failureLabel}) {
             l.setFont(l.getFont().deriveFont(Font.PLAIN, 11f));
             l.setForeground(TEXT_2);
             l.setAlignmentX(Component.LEFT_ALIGNMENT);

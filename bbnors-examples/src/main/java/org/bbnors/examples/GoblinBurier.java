@@ -99,6 +99,7 @@ public final class GoblinBurier extends TreeScript {
         Npc goblin = target(c).orElse(null);
         if (goblin == null) return 300;
         c.status("Fighting goblin");
+        c.actions().target(goblin);
         if (c.interact(goblin, "Attack")) {
             c.waitUntil(() -> c.player().interacting() || !goblin.valid())
                     .timeout(Duration.ofSeconds(3))

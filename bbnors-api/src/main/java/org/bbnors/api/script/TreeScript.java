@@ -67,7 +67,7 @@ public abstract class TreeScript implements Script {
             trail.append(trail.isEmpty() ? "" : " > ").append(n.name());
             if (n instanceof Leaf l) {
                 path = trail.toString();
-                return l.action().applyAsInt(ctx);
+                return ctx.actions().step(l.name(), () -> l.action().applyAsInt(ctx));
             }
             Node next = null;
             for (Node c : ((Branch) n).children()) {

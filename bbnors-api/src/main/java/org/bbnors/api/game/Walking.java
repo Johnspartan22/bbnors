@@ -1,5 +1,6 @@
 package org.bbnors.api.game;
 
+import org.bbnors.api.actions.ActionTracker;
 import org.bbnors.api.model.Area;
 import org.bbnors.api.model.CollisionMap;
 import org.bbnors.api.model.GameObject;
@@ -64,6 +65,10 @@ public final class Walking {
         this.web = new WebWalker(state, engine, interactions, this);
     }
 
+    private ActionTracker actions() {
+        return interactions.actions();
+    }
+
     /** The long-distance web walker (route planning, places, nearest bank). */
     public WebWalker web() {
         return web;
@@ -111,6 +116,13 @@ public final class Walking {
 
     /** One walking click towards {@code dest} (must be in the loaded region). False if no path / nothing clickable. */
     public boolean step(Tile dest) {
+        return actions().run("walk", "Walking.step", "Minimap click towards " + dest, null, false, () -> {
+            actions().destination(dest, null);
+            return stepImpl(dest);
+        }, dest);
+    }
+
+    private boolean stepImpl(Tile dest) {
         List<Tile> path = path(dest);
         if (path.isEmpty()) {
             return false;
@@ -154,7 +166,7 @@ public final class Walking {
 
     /** Walks to a named place (uses the web if it is far away). */
     public boolean walkTo(Place place) {
-        return walkTo(place.tile(), place.tolerance(), Duration.ofMinutes(6));
+        return walkTo(place.tile(), place.tolerance(), Duration.ofMinutes(6), place.name());
     }
 
     /** Walks into an area (to its centre, accepting any tile inside). */
@@ -163,7 +175,7 @@ public final class Walking {
         if (me != null && area.contains(me)) return true;
         Tile c = area.center();
         int tol = Math.max(0, Math.min(Math.abs(area.maxX() - area.minX()), Math.abs(area.maxY() - area.minY())) / 2);
-        return walkTo(c, tol, Duration.ofMinutes(6));
+        return walkTo(c, tol, Duration.ofMinutes(6), "area " + area);
     }
 
     public boolean walkTo(Tile dest) {
@@ -175,6 +187,22 @@ public final class Walking {
      * pathfinding when the destination is loaded and reachable, otherwise the web walker.
      */
     public boolean walkTo(Tile dest, int tolerance, Duration timeout) {
+        return walkTo(dest, tolerance, timeout, null);
+    }
+
+    private boolean walkTo(Tile dest, int tolerance, Duration timeout, String name) {
+        String label = "Walk to " + (name != null ? name : dest.toString());
+        return actions().run("walk", "Walking.walkTo", label, null, true, () -> {
+            actions().destination(dest, name);
+            boolean ok = walkToImpl(dest, tolerance, timeout);
+            Tile me = state.playerTile();
+            actions().result("at " + me);
+            if (!ok) actions().reason("did not arrive within " + tolerance + " tiles of " + dest);
+            return ok;
+        }, dest, tolerance, timeout);
+    }
+
+    private boolean walkToImpl(Tile dest, int tolerance, Duration timeout) {
         Tile me = state.playerTile();
         if (me == null) return false;
         if (me.plane() == dest.plane() && me.steps(dest) <= tolerance) return true;
@@ -191,6 +219,13 @@ public final class Walking {
      * that block the path. Used by the web walker for each leg.
      */
     public boolean walkLocal(Tile dest, int tolerance, Duration timeout) {
+        return actions().run("walk", "Walking.walkLocal", "Local walk to " + dest, null, true, () -> {
+            actions().destination(dest, null);
+            return walkLocalImpl(dest, tolerance, timeout);
+        }, dest, tolerance, timeout);
+    }
+
+    private boolean walkLocalImpl(Tile dest, int tolerance, Duration timeout) {
         long deadline = engine.clock().nanos() + timeout.toNanos();
         int noPath = 0;
         int noProgress = 0;
@@ -205,7 +240,7 @@ public final class Walking {
                 return true;
             }
             maybeEnableRun();
-            if (!step(dest)) {
+            if (!stepImpl(dest)) {
                 // No path: something closed in the way, or the minimap projection failed this frame.
                 if (++noPath > 3) {
                     LOG.debug(() -> "no local path to " + dest);
@@ -259,6 +294,11 @@ public final class Walking {
      * Returns true if one was opened.
      */
     public boolean openDoorTowards(Tile dest) {
+        return actions().run("walk", "Walking.openDoorTowards", "Open door/gate towards " + dest, null, true,
+                () -> openDoorImpl(dest), dest);
+    }
+
+    private boolean openDoorImpl(Tile dest) {
         Tile me = state.playerTile();
         if (me == null) return false;
         Optional<GameObject> door = state.objects()
@@ -267,9 +307,11 @@ public final class Walking {
                 .list().stream()
                 .min((a, b) -> Double.compare(detour(me, a.tile(), dest), detour(me, b.tile(), dest)));
         if (door.isEmpty() || detour(me, door.get().tile(), dest) > me.distance(dest) + 8) {
+            actions().reason("no closed door or gate on the way");
             return false;
         }
         GameObject d = door.get();
+        actions().target(d);
         LOG.debug(() -> "opening " + d.name() + " at " + d.tile());
         if (!interactions.interact(d, "Open")) return false;
         // An opened door is a new object; the closed one disappears from the scene.
@@ -297,9 +339,13 @@ public final class Walking {
         if (energy < 0 || state.client().runEnabled() || energy < runThreshold) return;
         Rect orb = state.client().layout().runOrb();
         if (orb == null) return;
-        interactions.leftClick(() -> orb.inset(Math.min(4, orb.minSide() / 4)));
-        runThreshold = 30 + rng.nextInt(40);
-        engine.waitUntil(() -> state.client().runEnabled()).timeout(Duration.ofSeconds(1)).test();
+        actions().run("walk", "Walking.enableRun", "Turn run on (" + energy + "% energy)", null, true, () -> {
+            interactions.leftClick(() -> orb.inset(Math.min(4, orb.minSide() / 4)));
+            runThreshold = 30 + rng.nextInt(40);
+            boolean on = engine.waitUntil(() -> state.client().runEnabled()).timeout(Duration.ofSeconds(1)).test();
+            if (!on) actions().reason("run did not switch on");
+            return on;
+        }, energy);
     }
 
     private void sleepMs(long ms) {

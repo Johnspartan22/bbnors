@@ -1,5 +1,6 @@
 package org.bbnors.examples;
 
+import org.bbnors.api.actions.ActionTracker;
 import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.Tile;
 import org.bbnors.api.script.ScriptContext;
@@ -68,10 +69,14 @@ public final class Woodcutter extends TaskScript {
             if (!c.bank().isOpen()) {
                 return c.bank().openNearest() ? 200 : 1500;
             }
-            if (c.bank().depositAllExcept(AXES)) {
+            // Planned steps show in the action-queue overlay until they run.
+            ActionTracker a = c.actions();
+            ActionTracker.Action deposit = a.enqueue("bank", "Deposit everything except the axe");
+            ActionTracker.Action close = a.enqueue("bank", "Close bank");
+            if (a.run(deposit, () -> c.bank().depositAllExcept(AXES), true)) {
                 trips++;
             }
-            c.bank().close();
+            a.run(close, () -> c.bank().close(), true);
             c.sleepProfile(TimingProfiles.ACTION_REACTION);
             return 100;
         }
@@ -118,6 +123,7 @@ public final class Woodcutter extends TaskScript {
                 c.walking().walkTo(tree.tile(), 3, Duration.ofSeconds(30));
             }
             c.status("Chopping");
+            c.actions().target(tree);
             if (c.interact(tree, "Chop down")) {
                 boolean started = c.waitUntil(() -> c.player().animating())
                         .timeout(Duration.ofSeconds(4))

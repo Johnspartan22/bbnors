@@ -18,7 +18,6 @@ import java.util.Optional;
  * <p>RuneLite stores entries bottom-to-top (last = top/default action); we reverse them so the
  * first entry is the default, matching bbnors's convention.
  */
-@SuppressWarnings("deprecation") // RuneLite is migrating ComponentID/InventoryID/menu APIs; these still work
 final class RuneLiteMenuModel implements MenuModel {
 
     /** OSRS menu layout: ~19 px header, 15 px per row. */
@@ -42,11 +41,12 @@ final class RuneLiteMenuModel implements MenuModel {
     public List<MenuEntry> entries() {
         return bridge.call(() -> {
             if (!client.isMenuOpen()) return Collections.<MenuEntry>emptyList();
-            net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
+            net.runelite.api.MenuEntry[] raw = client.getMenu().getMenuEntries();
             if (raw == null || raw.length == 0) return Collections.<MenuEntry>emptyList();
-            int menuX = client.getMenuX();
-            int menuY = client.getMenuY();
-            int menuWidth = client.getMenuWidth();
+            net.runelite.api.Menu menu = client.getMenu();
+            int menuX = menu.getMenuX();
+            int menuY = menu.getMenuY();
+            int menuWidth = menu.getMenuWidth();
             List<MenuEntry> out = new ArrayList<>(raw.length);
             int row = 0;
             for (int i = raw.length - 1; i >= 0; i--) {
@@ -65,7 +65,7 @@ final class RuneLiteMenuModel implements MenuModel {
     public Optional<MenuEntry> hovered() {
         return bridge.call(() -> {
             if (client.isMenuOpen()) return Optional.<MenuEntry>empty();
-            net.runelite.api.MenuEntry[] raw = client.getMenuEntries();
+            net.runelite.api.MenuEntry[] raw = client.getMenu().getMenuEntries();
             if (raw == null || raw.length == 0) return Optional.<MenuEntry>empty();
             net.runelite.api.MenuEntry top = raw[raw.length - 1];
             String action = top.getOption() != null ? stripTags(top.getOption()) : "";

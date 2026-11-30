@@ -3,7 +3,8 @@
 > **Audience:** LLMs and developers writing bbnors scripts.  
 > **Java version:** 21  
 > **Last updated:** 2026-11-29 (rev 2: live valid(), idleTicks, banking amounts, web walking, manifest fields)  
-> **Framework author:** notkashez
+> **Framework author:** notkashez  
+> **Live editing:** write and run scripts without rebuilding in the Script Lab — see `SCRIPT_LAB.md`.
 
 ---
 
@@ -385,6 +386,20 @@ ctx.waitUntil(() -> ctx.player().idle())    // conditional wait
 
 ctx.sleepProfile("action_reaction")         // sleep using a named timing profile
 ```
+
+### Action tracking (what the framework is doing)
+
+Every API action is recorded by `ctx.actions()` (an `ActionTracker`). This drives the Script Lab's API log, the status and action-queue overlays and the target outline. See `docs/SCRIPT_LAB.md`.
+
+```java
+ctx.actions().target(npc)                     // outline this entity while the current step runs
+ActionTracker.Action s = ctx.actions().enqueue("bank", "Deposit logs");   // planned (QUEUED)
+ctx.actions().run(s, () -> ctx.bank().depositAll("Logs"), true);         // EXECUTING -> COMPLETED/FAILED
+ctx.actions().history()                       // List<ActionView>: method, params, result, verified, error, ms
+ctx.actions().snapshot()                      // active / queued / recent + target + destination
+```
+
+`COMPLETED` + `verified()` means the game state confirmed the effect. A plain click is `COMPLETED` but not verified. API methods returning `false` are `FAILED` with a reason (e.g. `bank has no Lobster`).
 
 ### Logging
 

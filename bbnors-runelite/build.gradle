@@ -18,5 +18,8 @@ dependencies {
     // compileOnly: RuneLite provides these at runtime when the plugin loads.
     compileOnly "net.runelite:client:${runeliteVersion}"
     compileOnly 'org.projectlombok:lombok:1.18.30'
+
+    // Adapter tests run against the real RuneLite API classes (no live client needed).
+    testImplementation "net.runelite:client:${runeliteVersion}"
     annotationProcessor 'org.projectlombok:lombok:1.18.30'
 }

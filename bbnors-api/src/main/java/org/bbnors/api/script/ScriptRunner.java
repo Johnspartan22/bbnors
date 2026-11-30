@@ -51,6 +51,9 @@ public final class ScriptRunner {
     private volatile boolean paused;
     private volatile Thread thread;
     private volatile Throwable failure;
+    private final int watchdogMs;
+    private volatile boolean inLoop;
+    private volatile boolean watchdogFired;
     private long loops;
     private long errors;
     private long totalLoopNanos;
@@ -62,6 +65,7 @@ public final class ScriptRunner {
         this.maxErrors = config.get(ScriptSettings.MAX_CONSECUTIVE_ERRORS);
         this.backoffMs = config.get(ScriptSettings.ERROR_BACKOFF_MS);
         this.minDelayMs = config.get(ScriptSettings.MIN_LOOP_DELAY_MS);
+        this.watchdogMs = config.get(ScriptSettings.WATCHDOG_MS);
         ctx.bind(this);
     }
 
@@ -103,6 +107,44 @@ public final class ScriptRunner {
                 finish(State.FAILED);
             }
         });
+        if (watchdogMs > 0) {
+            Thread.ofPlatform().name("script-watchdog-" + script.name()).daemon(true).start(this::watch);
+        }
+    }
+
+    /** Thrown into the record (not into the script) when the watchdog stops a script. */
+    public static final class WatchdogException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        WatchdogException(String m) {
+            super(m);
+        }
+    }
+
+    /** True if the watchdog stopped this script. */
+    public boolean watchdogFired() {
+        return watchdogFired;
+    }
+
+    private void watch() {
+        Thread t = thread;
+        while (t != null && t.isAlive() && !stopRequested) {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (!inLoop || paused) continue;
+            long silentMs = (System.nanoTime() - ctx.heartbeatNanos()) / 1_000_000L;
+            if (silentMs > watchdogMs) {
+                watchdogFired = true;
+                failure = new WatchdogException("no sign of life for " + silentMs / 1000 + " s inside loop() "
+                        + "(busy loop or Thread.sleep? use ctx.sleep / ctx.waitUntil)");
+                LOG.error(script.name() + ": watchdog: " + failure.getMessage(), failure);
+                stop();
+                return;
+            }
+        }
     }
 
     /** Requests stop; in-flight input operations are cancelled immediately. */
@@ -167,7 +209,13 @@ public final class ScriptRunner {
             long t0 = System.nanoTime();
             int delay;
             try {
-                delay = script.loop(ctx);
+                ctx.checkStop(); // also a heartbeat
+                inLoop = true;
+                try {
+                    delay = script.loop(ctx);
+                } finally {
+                    inLoop = false;
+                }
                 consecutive = 0;
             } catch (CancellationException e) {
                 break;
@@ -203,7 +251,7 @@ public final class ScriptRunner {
                 break;
             }
         }
-        return finish(State.STOPPED);
+        return finish(watchdogFired ? State.FAILED : State.STOPPED);
     }
 
     private void waitWhilePaused() {
@@ -231,6 +279,7 @@ public final class ScriptRunner {
             LOG.warn(script.name() + ".onStop failed", e);
         }
         ctx.engine().stopAll(); // cancel operations, release keys and buttons
+        ctx.actions().cancelAll("script " + terminal.name().toLowerCase());
         Thread.interrupted();
         State prev = state.getAndSet(terminal);
         bus.publish(new ScriptEvent.StateChanged(script.name(), prev, terminal));

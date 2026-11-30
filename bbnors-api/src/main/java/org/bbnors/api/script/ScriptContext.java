@@ -14,6 +14,7 @@ import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.GroundItem;
 import org.bbnors.api.model.Npc;
 import org.bbnors.api.model.Player;
+import org.bbnors.api.actions.ActionTracker;
 import org.bbnors.api.query.EntityQuery;
 import org.bbnors.api.web.WebWalker;
 import org.bbnors.core.log.Log;
@@ -47,16 +48,29 @@ public final class ScriptContext {
     private final Bank bank;
     private final Equipment equipment;
     private final Widgets widgets;
+    private final ActionTracker actions;
     private volatile ScriptRunner runner;
     private volatile String status = "";
+    private volatile long heartbeatNanos = System.nanoTime();
 
     public ScriptContext(GameClient client, InteractionEngine engine, Rng rng, String scriptName) {
+        this(client, engine, rng, scriptName, new ActionTracker());
+    }
+
+    /**
+     * @param actions shared tracker (the RuneLite plugin passes one tracker to every script so its
+     *                overlays and API log always read the same instance)
+     */
+    public ScriptContext(GameClient client, InteractionEngine engine, Rng rng, String scriptName, ActionTracker actions) {
+        this.actions = actions;
+        actions.setClock(engine.clock()::nanos);
+        actions.setGate(this::checkStop);
         this.state = new GameState(client);
         this.engine = engine;
         this.rng = rng;
         this.log = Log.get(scriptName);
         this.camera = new CameraActions(state, engine);
-        this.interactions = new Interactions(state, engine, camera, rng.split());
+        this.interactions = new Interactions(state, engine, camera, rng.split(), actions);
         this.walking = new Walking(state, engine, interactions, rng.split());
         this.inventory = new Inventory(state, interactions, engine);
         this.bank = new Bank(state, engine, interactions, walking, rng.split());
@@ -68,6 +82,8 @@ public final class ScriptContext {
         runner = r;
     }
 
+    /** What the framework is doing: tracked API calls, planned steps, current target and destination. */
+    public ActionTracker actions() { return actions; }
     public GameState game() { return state; }
     public GameClient client() { return state.client(); }
     public InteractionEngine engine() { return engine; }
@@ -145,8 +161,17 @@ public final class ScriptContext {
         sleep(Math.round(engine.timing().get(timingProfile).sample(rng) * 1000));
     }
 
+    /**
+     * Wall-clock time of the script's last sign of life: a ctx call (sleep, waitUntil poll,
+     * checkStop) or any tracked API activity. Used by the runner's watchdog.
+     */
+    public long heartbeatNanos() {
+        return Math.max(heartbeatNanos, actions.lastChangeNanos());
+    }
+
     /** Throws {@link CancellationException} if the runner has been asked to stop. */
     public void checkStop() {
+        heartbeatNanos = System.nanoTime();
         ScriptRunner r = runner;
         if (r != null && r.stopRequested()) {
             throw new CancellationException("script stop requested");
