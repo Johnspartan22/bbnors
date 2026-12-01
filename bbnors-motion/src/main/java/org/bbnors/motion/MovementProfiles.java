@@ -47,7 +47,7 @@ public final class MovementProfiles {
                 .curvature(0.07).jitter(0.25).peak(0.36).sharpness(8)
                 .fittsA(0.100).fittsB(0.130).endpointSpread(0.22).overshootChance(0.08).build());
         out.add(MovementProfile.builder("fast")
-                .curvature(0.10).jitter(0.4).peak(0.45).sharpness(9)
+                .curvature(0.10).jitter(0.4).peak(0.38).sharpness(8)
                 .fittsA(0.050).fittsB(0.085).endpointSpread(0.45).overshootChance(0.22).overshootFraction(0.05).build());
         out.add(MovementProfile.builder("smooth-spline")
                 .path(MovementProfile.PathKind.CATMULL_ROM).waypoints(2).curvature(0.14)

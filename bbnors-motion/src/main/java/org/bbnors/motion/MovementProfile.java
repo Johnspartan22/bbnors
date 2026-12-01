@@ -158,11 +158,11 @@ public final class MovementProfile {
         private PathKind path = PathKind.BEZIER;
         private int bezierDegree = 3;
         private int waypoints = 2;
-        private double curvature = 0.12;
-        private double jitter = 0.35;
+        private double curvature = 0.15;
+        private double jitter = 0.38;
         private LawKind law = LawKind.BETA;
-        private double peak = 0.42;
-        private double sharpness = 7.0;
+        private double peak = 0.36;
+        private double sharpness = 6.0;
         private double fittsA = 0.080;
         private double fittsB = 0.110;
         private double durationJitter = 0.12;

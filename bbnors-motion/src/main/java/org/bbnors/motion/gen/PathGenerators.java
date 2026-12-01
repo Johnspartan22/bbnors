@@ -55,21 +55,33 @@ public final class PathGenerators {
         return new CatmullRomPath(interior(from, to, waypoints, curvature * 0.5, jitter, rng));
     }
 
+    /**
+     * Reference distance for jitter scaling (px). Movements shorter than this get proportionally
+     * more jitter (human motor noise is constant, so it looms larger on short moves).
+     */
+    private static final double JITTER_REF_DIST = 300.0;
+
     private static List<Vec2> interior(Vec2 from, Vec2 to, int count, double curvature, double jitter, Rng rng) {
         Vec2 chord = to.sub(from);
         double dist = chord.length();
         Vec2 dir = chord.normalized();
         Vec2 normal = dir.perpendicular();
         double side = rng.chance(0.5) ? 1 : -1;
+        // Scale jitter up for short movements, down for very long ones.
+        // At JITTER_REF_DIST the multiplier is 1; at 75px it's ~1.3; at 600px it's ~0.87.
+        double jScale = dist > 0 ? Math.sqrt(JITTER_REF_DIST / Math.max(dist, 10)) : 1;
+        // Clamp scale factor to avoid extreme values
+        jScale = Math.max(0.7, Math.min(1.5, jScale));
+        double effJitter = jitter * jScale;
         List<Vec2> pts = new ArrayList<>(count + 2);
         pts.add(from);
         for (int k = 1; k <= count; k++) {
             double f = (double) k / (count + 1);
-            f += rng.gaussian() * jitter * 0.08;
+            f += rng.gaussian() * effJitter * 0.08;
             f = Math.max(0.02, Math.min(0.98, f));
             double bump = 4 * f * (1 - f);
-            double offset = dist * curvature * side * bump * (1 + jitter * rng.gaussian());
-            offset += dist * curvature * jitter * 0.3 * rng.gaussian();
+            double offset = dist * curvature * side * bump * (1 + effJitter * rng.gaussian());
+            offset += dist * curvature * effJitter * 0.3 * rng.gaussian();
             pts.add(from.add(chord.scale(f)).add(normal.scale(offset)));
         }
         pts.add(to);
@@ -127,10 +139,11 @@ public final class PathGenerators {
             y += vy;
             raw.add(new Vec2(x, y));
         }
-        // Decimate to points at least ~dist/10 apart, always keeping the exact target.
+        // Decimate to points at least ~dist/8 apart — wider spacing reduces jerk spikes
+        // in the spline while preserving the characteristic WindMouse wobble shape.
         List<Vec2> pts = new ArrayList<>();
         pts.add(from);
-        double minGap = Math.max(4, dist / 10);
+        double minGap = Math.max(6, dist / 8);
         Vec2 last = from;
         for (int i = 1; i < raw.size() - 1; i++) {
             Vec2 p = raw.get(i);
@@ -140,6 +153,17 @@ public final class PathGenerators {
             }
         }
         pts.add(to);
+        // Smooth interior decimated points by averaging with neighbours (Laplacian smoothing,
+        // 2 passes). This dramatically reduces jerk while preserving the organic shape.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 1; i < pts.size() - 1; i++) {
+                Vec2 prev = pts.get(i - 1);
+                Vec2 curr = pts.get(i);
+                Vec2 next = pts.get(i + 1);
+                // 60% original + 20% each neighbour — gentle smoothing
+                pts.set(i, curr.scale(0.6).add(prev.scale(0.2)).add(next.scale(0.2)));
+            }
+        }
         return new CatmullRomPath(pts);
     }
 }
