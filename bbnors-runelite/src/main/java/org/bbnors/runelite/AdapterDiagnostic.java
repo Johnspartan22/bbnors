@@ -47,6 +47,7 @@ public final class AdapterDiagnostic {
         testLocalPlayer(gc, sb);
         testStats(gc, sb);
         testChat(gc, sb);
+        testInterfaces(gc, sb);
         testNpcs(gc, sb);
         testPlayers(gc, sb);
         testObjects(gc, sb);
@@ -87,6 +88,27 @@ public final class AdapterDiagnostic {
             if (!m.isEmpty()) sb.append("  last = ").append(m.get(m.size() - 1)).append('\n');
         } catch (Exception e) {
             fail(sb, "Chat", e);
+        }
+    }
+
+    private static void testInterfaces(GameClient gc, StringBuilder sb) {
+        sb.append("\n--- Interfaces ---\n");
+        try {
+            java.util.Set<Integer> open = gc.openInterfaces();
+            sb.append("  openInterfaces() = ").append(new java.util.TreeSet<>(open)).append('\n');
+            int chatbox = gc.knownGroup(org.bbnors.api.model.KnownInterface.CHATBOX);
+            check(sb, "chatbox open", open.contains(chatbox), "the chatbox (" + chatbox + ") is always loaded in game");
+            int inv = gc.knownGroup(org.bbnors.api.model.KnownInterface.INVENTORY);
+            java.util.Optional<org.bbnors.api.model.InterfaceTree> t = gc.interfaceTree(inv);
+            sb.append("  interfaceTree(inventory) = ").append(t.map(Object::toString).orElse("empty")).append('\n');
+            check(sb, "inventory tree", t.isPresent() && t.get().all().size() >= 28, "should list the 28 slots");
+            java.util.Optional<org.bbnors.api.model.WidgetNode> input = gc.component(
+                    gc.knownComponent(org.bbnors.api.model.KnownComponent.INPUT_LAYER));
+            sb.append("  input layer = ").append(input.map(Object::toString).orElse("missing")).append('\n');
+            sb.append("  selectionActive() = ").append(gc.selectionActive())
+              .append(", selectedItem() = ").append(gc.selectedItem().map(Object::toString).orElse("none")).append('\n');
+        } catch (Exception e) {
+            fail(sb, "Interfaces", e);
         }
     }
 

@@ -3,6 +3,14 @@ package org.bbnors.api.script;
 import org.bbnors.api.game.Bank;
 import org.bbnors.api.game.CameraActions;
 import org.bbnors.api.game.Chat;
+import org.bbnors.api.game.Condition;
+import org.bbnors.api.game.Conditions;
+import org.bbnors.api.game.Dialogue;
+import org.bbnors.api.game.Interfaces;
+import org.bbnors.api.game.NpcService;
+import org.bbnors.api.game.Production;
+import org.bbnors.api.game.Timers;
+import org.bbnors.api.game.WaitResult;
 import org.bbnors.api.game.Equipment;
 import org.bbnors.api.game.GameState;
 import org.bbnors.api.game.Interactions;
@@ -52,6 +60,12 @@ public final class ScriptContext {
     private final Widgets widgets;
     private final Stats stats;
     private final Chat chat;
+    private final Interfaces interfaces;
+    private final Dialogue dialogue;
+    private final Production production;
+    private final NpcService services;
+    private final Conditions conditions;
+    private final Timers timers;
     private final ActionTracker actions;
     private volatile ScriptRunner runner;
     private volatile String status = "";
@@ -82,6 +96,14 @@ public final class ScriptContext {
         this.widgets = new Widgets(state, interactions);
         this.stats = new Stats(state);
         this.chat = new Chat(state);
+        this.interfaces = new Interfaces(state, interactions, engine);
+        // Own stream (not rng.split()): splitting would advance the script's rng and change the
+        // behaviour of existing deterministic scripts and simulations.
+        this.dialogue = new Dialogue(state, interfaces, engine, new Rng(0x5EED_D1A1L ^ scriptName.hashCode()), actions);
+        this.production = new Production(state, interfaces, dialogue, engine, actions);
+        this.services = new NpcService(state, inventory, interfaces, dialogue, production, interactions, chat, engine);
+        this.conditions = new Conditions(state, engine, interfaces, dialogue, chat);
+        this.timers = new Timers(state, engine.clock()::nanos);
     }
 
     void bind(ScriptRunner r) {
@@ -106,6 +128,18 @@ public final class ScriptContext {
     public Stats stats() { return stats; }
     /** Recent chatbox messages (server feedback such as "You need a pickaxe..."). */
     public Chat chat() { return chat; }
+    /** Any open interface: what is open, every component, queries and clicks. */
+    public Interfaces interfaces() { return interfaces; }
+    /** NPC/player dialogue, option menus and the "Enter amount" prompt. */
+    public Dialogue dialogue() { return dialogue; }
+    /** Make-X, anvil, tanner and other product + quantity interfaces. */
+    public Production production() { return production; }
+    /** Verified NPC service flows (exchanges, shops, tanning...). */
+    public NpcService services() { return services; }
+    /** Ready-made wait conditions (xp gained, item produced, dialogue advanced...). */
+    public Conditions conditions() { return conditions; }
+    /** Named tick / wall-clock timers. */
+    public Timers timers() { return timers; }
     public WebWalker web() { return walking.web(); }
 
     public Player player() { return state.localPlayer(); }
@@ -152,6 +186,17 @@ public final class ScriptContext {
             checkStop();
             return condition.getAsBoolean();
         });
+    }
+
+    /**
+     * Waits for {@code condition} (honouring pause and stop) and says why it failed:
+     * {@code WaitResult.reason()} is e.g. "timed out after 5000 ms waiting for: 1+ xp gained in Mining".
+     */
+    public WaitResult waitFor(Condition condition, Duration timeout) {
+        return Conditions.await(engine, Condition.of(condition.description(), () -> {
+            checkStop();
+            return condition.getAsBoolean();
+        }), timeout);
     }
 
     /** Sleeps for {@code ms}, honouring pause and stop. */

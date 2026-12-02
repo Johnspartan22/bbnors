@@ -3,3 +3,5 @@ org.bbnors.examples.ChickenFighter
 org.bbnors.examples.GoblinBurier
 org.bbnors.examples.WebRecorder
 org.bbnors.examples.StatsProbe
+org.bbnors.examples.InterfaceProbe
+org.bbnors.examples.ApiSmoke

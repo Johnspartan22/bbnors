@@ -13,8 +13,8 @@ public class ExamplesTest {
     @Test
     public void examplesAreDiscoveredThroughServiceLoader() {
         org.bbnors.api.script.ScriptRegistry r = new org.bbnors.api.script.ScriptRegistry();
-        assertEquals(5, r.discover(getClass().getClassLoader()));
-        assertEquals(java.util.List.of("chickens", "goblins", "stats-probe", "web-recorder", "woodcutter"), r.ids());
+        assertEquals(7, r.discover(getClass().getClassLoader()));
+        assertEquals(java.util.List.of("api-smoke", "chickens", "goblins", "interface-probe", "stats-probe", "web-recorder", "woodcutter"), r.ids());
         assertTrue(r.create("woodcutter") instanceof Woodcutter);
     }
 
@@ -53,5 +53,14 @@ public class ExamplesTest {
             assertEquals(0, r.errors());
             assertTrue("seed " + seed + " looted feathers", sim.context().inventory().count("Feather") > 0);
         }
+    }
+
+    @Test
+    public void apiSmokeRunsCleanlyInTheSimulator() {
+        Simulation sim = Simulation.create(11);
+        ScriptRunner r = sim.runner(new ApiSmoke());
+        assertEquals(ScriptRunner.State.STOPPED, r.runInline(20));
+        assertTrue(sim.context().chat().lastGame().orElseThrow().contains("woodcutter's axe"));   // examine text arrived
+        assertTrue(sim.context().inventory().selected().isEmpty());                              // deselected again
     }
 }

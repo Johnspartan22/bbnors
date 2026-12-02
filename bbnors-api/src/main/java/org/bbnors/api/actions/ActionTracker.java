@@ -319,6 +319,37 @@ public final class ActionTracker {
         return finishBoolean(a, body, verifiedOnSuccess);
     }
 
+    /**
+     * Runs an API step that reports an {@link ActionResult} (added 2026-12-02). VERIFIED -&gt;
+     * COMPLETED verified; ACCEPTED -&gt; COMPLETED unverified; anything else -&gt; FAILED with the
+     * result's reason. The result's detail is recorded as the action's result text.
+     */
+    public ActionResult runResult(String category, String method, String label, Entity target,
+                                  Supplier<ActionResult> body, Object... params) {
+        Action a = begin(category, method, label, params);
+        if (target != null) target(a, target);
+        executing(a);
+        try {
+            ActionResult r = body.get();
+            if (r == null) r = ActionResult.notAttempted("no result");
+            synchronized (this) {
+                if (!r.detail().isEmpty()) a.result = r.detail();
+            }
+            switch (r.status()) {
+                case VERIFIED -> complete(a, r.detail().isEmpty() ? "verified" : r.detail(), true);
+                case ACCEPTED -> complete(a, r.detail().isEmpty() ? "accepted (not verified)" : r.detail(), false);
+                default -> fail(a, r.status() + ": " + r.reason());
+            }
+            return r;
+        } catch (CancellationException e) {
+            cancel(a, "stopped");
+            throw e;
+        } catch (RuntimeException | Error e) {
+            fail(a, describe(e));
+            throw e;
+        }
+    }
+
     /** Executes a previously {@link #enqueue enqueued} step. */
     public boolean run(Action queuedStep, BooleanSupplier body, boolean verifiedOnSuccess) {
         executing(queuedStep);

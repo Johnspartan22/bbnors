@@ -24,6 +24,9 @@ import org.bbnors.api.model.GameClient;
 import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.GroundItem;
 import org.bbnors.api.model.InterfaceLayout;
+import org.bbnors.api.model.InterfaceTree;
+import org.bbnors.api.model.KnownComponent;
+import org.bbnors.api.model.KnownInterface;
 import org.bbnors.api.model.Item;
 import org.bbnors.api.model.MenuModel;
 import org.bbnors.api.model.Npc;
@@ -42,6 +45,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Adapts RuneLite's {@link Client} to bbnors's {@link GameClient} interface.
@@ -106,6 +110,8 @@ public final class RuneLiteGameClient implements GameClient {
     private volatile org.bbnors.api.model.Tile walkDestination;
     private volatile SceneInfo scene;
     private volatile PlayerStats snapshotStats = PlayerStats.UNKNOWN;
+    /** Loaded interface groups: rebuilt every tick and patched by WidgetLoaded/WidgetClosed in between. */
+    private volatile Set<Integer> openGroups = Set.of();
 
     // ---- chat: written by onChatMessage (client thread), published as an immutable list ----
     private final ArrayDeque<ChatMessage> chatBuffer = new ArrayDeque<>();
@@ -264,6 +270,9 @@ public final class RuneLiteGameClient implements GameClient {
 
         // ---- stats (after run, which it includes) ----
         snapshotStats = readStats(lp);
+
+        // ---- open interfaces (authoritative per-tick read; events patch it between ticks) ----
+        openGroups = client.getGameState() == GameState.LOGGED_IN ? Set.copyOf(RuneLiteInterfaces.openGroups(client)) : Set.of();
         if (me != null) {
             live.put(lp, me);
             idleTicks = me.idle() ? idleTicks + 1 : 0;
@@ -488,6 +497,74 @@ public final class RuneLiteGameClient implements GameClient {
     @Override
     public List<ChatMessage> chatMessages() {
         return chatSnapshot;
+    }
+
+    // ------------------------------------------------------------------ interfaces (2026-12-02)
+
+    @Override
+    public Set<Integer> openInterfaces() {
+        return openGroups;
+    }
+
+    /** Call from {@code @Subscribe onWidgetLoaded} (client thread). */
+    public void onWidgetLoaded(net.runelite.api.events.WidgetLoaded e) {
+        Set<Integer> s = new java.util.HashSet<>(openGroups);
+        s.add(e.getGroupId());
+        openGroups = Set.copyOf(s);
+    }
+
+    /** Call from {@code @Subscribe onWidgetClosed} (client thread). */
+    public void onWidgetClosed(net.runelite.api.events.WidgetClosed e) {
+        Set<Integer> s = new java.util.HashSet<>(openGroups);
+        s.remove(e.getGroupId());
+        openGroups = Set.copyOf(s);
+    }
+
+    @Override
+    public Optional<InterfaceTree> interfaceTree(int group) {
+        if (group < 0) return Optional.empty();
+        return bridge.call(() -> Optional.ofNullable(RuneLiteInterfaces.tree(client, group, client.getTickCount())), Optional.empty());
+    }
+
+    @Override
+    public Optional<org.bbnors.api.model.WidgetNode> component(int packedId) {
+        if (packedId < 0) return Optional.empty();
+        return bridge.call(() -> Optional.ofNullable(RuneLiteInterfaces.component(client, packedId)), Optional.empty());
+    }
+
+    @Override
+    public int knownGroup(KnownInterface kind) {
+        return RuneLiteInterfaces.group(kind);
+    }
+
+    @Override
+    public int knownComponent(KnownComponent c) {
+        return RuneLiteInterfaces.component(c);
+    }
+
+    /**
+     * The item selected with "Use": the client's selected widget when it is an inventory item
+     * (its index is the slot). A selected spell has no item id and reports empty.
+     */
+    @Override
+    public Optional<Item> selectedItem() {
+        return bridge.call(() -> {
+            if (!client.isWidgetSelected()) return Optional.<Item>empty();
+            Widget w = client.getSelectedWidget();
+            if (w == null || w.getItemId() <= 0 || (w.getId() >>> 16) != InterfaceID.INVENTORY) return Optional.<Item>empty();
+            int slot = w.getIndex();
+            for (Item i : snapshotInventory) {
+                if (i.slot() == slot && i.id() == w.getItemId()) return Optional.of(i);
+            }
+            ItemInfo info = itemInfo(w.getItemId());
+            return Optional.of(new Item(w.getItemId(), info.name(), Math.max(1, w.getItemQuantity()), slot, info.actions(),
+                    info.noted(), info.stackable()));
+        }, Optional.empty());
+    }
+
+    @Override
+    public boolean selectionActive() {
+        return bridge.call(client::isWidgetSelected, false);
     }
 
     /** Call from {@code @Subscribe onChatMessage} (client thread). */

@@ -128,6 +128,58 @@ public interface GameClient {
         return List.of();
     }
 
+    // ------------------------------------------------------------------ added 2026-12-02 (all optional)
+
+    /**
+     * Group ids of every interface currently loaded (top level and nested, e.g. the chatbox, the
+     * inventory, an open bank or dialogue). Must be cheap: the dialogue and production managers
+     * call it inside wait loops. Backends without interface data return an empty set.
+     */
+    default java.util.Set<Integer> openInterfaces() {
+        return java.util.Set.of();
+    }
+
+    /**
+     * Every component of interface {@code group}, read in one pass (on the client thread for
+     * RuneLite). Empty if the group is not loaded or the backend cannot read trees.
+     */
+    default Optional<InterfaceTree> interfaceTree(int group) {
+        return Optional.empty();
+    }
+
+    /**
+     * One component (with its children) by packed id, read on its own. Cheaper than
+     * {@link #interfaceTree} for big interfaces such as the chatbox; backends should override.
+     * Empty if its interface is not open.
+     */
+    default Optional<WidgetNode> component(int packedId) {
+        if (packedId < 0) return Optional.empty();
+        return interfaceTree(packedId >>> 16).flatMap(t -> t.byId(packedId));
+    }
+
+    /** Group id this backend uses for {@code kind}, or -1 if it has no such interface. */
+    default int knownGroup(KnownInterface kind) {
+        return -1;
+    }
+
+    /** Packed component id ({@code group << 16 | child}) for {@code component}, or -1. */
+    default int knownComponent(KnownComponent component) {
+        return -1;
+    }
+
+    /**
+     * The inventory item currently selected with "Use" (the cursor shows "Use X -> ..."), read
+     * live. {@link Item#slot()} is its inventory slot. Empty if nothing (or a spell) is selected.
+     */
+    default Optional<Item> selectedItem() {
+        return Optional.empty();
+    }
+
+    /** True while an item <i>or</i> a spell is selected (the next click will "use" it). */
+    default boolean selectionActive() {
+        return selectedItem().isPresent();
+    }
+
     /**
      * Extension point for backend-specific capabilities (skills, varbits, chat, prayers, ...)
      * that are not part of the core contract. Backends return an implementation of

@@ -279,6 +279,23 @@ public class BbnorsPlugin extends Plugin implements ScriptLauncher {
         }
     }
 
+    /** Open-interface set for {@code ctx.interfaces()} / {@code ctx.dialogue()} between ticks (event-driven). */
+    @Subscribe
+    public void onWidgetLoaded(net.runelite.api.events.WidgetLoaded event) {
+        RuneLiteGameClient gc = gameClient;
+        if (gc != null) {
+            gc.onWidgetLoaded(event);
+        }
+    }
+
+    @Subscribe
+    public void onWidgetClosed(net.runelite.api.events.WidgetClosed event) {
+        RuneLiteGameClient gc = gameClient;
+        if (gc != null) {
+            gc.onWidgetClosed(event);
+        }
+    }
+
     /** Chat history for {@code ctx.chat()} (event-driven: no polling). */
     @Subscribe
     public void onChatMessage(net.runelite.api.events.ChatMessage event) {

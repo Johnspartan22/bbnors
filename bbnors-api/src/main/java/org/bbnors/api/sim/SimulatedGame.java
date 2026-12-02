@@ -116,6 +116,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         this.player = new SimPlayer(new Tile(BASE_X + 8, BASE_Y + 8));
         initStats();
         buildWorld();
+        buildServices();
     }
 
     /** Registers the 600 ms game tick on a scheduler (typically {@link SimulationClock#scheduler()}). */
@@ -243,7 +244,13 @@ public final class SimulatedGame implements GameClient, InputBackend {
     /** Advances the world by one game tick. */
     public synchronized void advanceTick() {
         tick++;
+        if (!pending.isEmpty()) {
+            List<Runnable> run = new ArrayList<>(pending);
+            pending.clear();
+            run.forEach(Runnable::run);
+        }
         player.step();
+        stepProduction();
         for (SimNpc n : npcs) {
             n.step();
         }
@@ -311,7 +318,11 @@ public final class SimulatedGame implements GameClient, InputBackend {
     @Override public boolean loggedIn() { return true; }
     @Override public synchronized int tick() { return tick; }
     @Override public Player localPlayer() { return player; }
-    @Override public synchronized List<Npc> npcs() { return List.copyOf(npcs); }
+    @Override public synchronized List<Npc> npcs() {
+        List<Npc> out = new ArrayList<>(npcs);
+        out.addAll(serviceNpcs);   // service NPCs never step: no rng use, existing runs unchanged
+        return out;
+    }
     @Override public List<Player> players() { return List.of(player); }
     @Override public synchronized List<GameObject> objects() { return List.copyOf(objects); }
     @Override public synchronized List<GroundItem> groundItems() { return List.copyOf(ground); }
@@ -372,12 +383,14 @@ public final class SimulatedGame implements GameClient, InputBackend {
         camera.mousePress(button);
         Vec2 p = new Vec2(mouseX, mouseY);
         if (button == MouseButton.LEFT) {
+            int selBefore = selectedSlot;
             if (menuOpen) {
                 for (int i = 0; i < menuEntries.size(); i++) {
                     if (menuEntries.get(i).bounds().contains(p)) {
                         Runnable r = menuActions.get(i);
                         closeMenu();
                         r.run();
+                        consumeSelection(selBefore);
                         return;
                     }
                 }
@@ -390,9 +403,15 @@ public final class SimulatedGame implements GameClient, InputBackend {
             } else {
                 opts.get(0).run().run();
             }
+            consumeSelection(selBefore);
         } else if (button == MouseButton.RIGHT) {
             openMenu(p);
         }
+    }
+
+    /** A click while an item is selected uses it (or cancels it): the selection is gone afterwards. */
+    private void consumeSelection(int selBefore) {
+        if (selBefore >= 0 && selectedSlot == selBefore) selectedSlot = -1;
     }
 
     @Override
@@ -407,6 +426,19 @@ public final class SimulatedGame implements GameClient, InputBackend {
     @Override
     public synchronized void keyPress(int keyCode, char keyChar) {
         camera.keyPress(keyCode, keyChar);
+        char c = keyChar != java.awt.event.KeyEvent.CHAR_UNDEFINED ? keyChar
+                : (keyCode >= java.awt.event.KeyEvent.VK_0 && keyCode <= java.awt.event.KeyEvent.VK_9 ? (char) keyCode : 0);
+        if (inputOpen) {
+            if (c >= '0' && c <= '9' && inputText.length() < 10) inputText.append(c);
+            else if (keyCode == java.awt.event.KeyEvent.VK_BACK_SPACE && inputText.length() > 0) inputText.setLength(inputText.length() - 1);
+            else if (keyCode == java.awt.event.KeyEvent.VK_ENTER) submitInput();
+            return;
+        }
+        if (keyCode == java.awt.event.KeyEvent.VK_SPACE && continueHandler != null) {
+            continueChat();
+        } else if (c >= '1' && c <= '9' && c - '1' < optionHandlers.size()) {
+            chooseOption(optionHandlers.get(c - '1'));
+        }
     }
 
     @Override
@@ -436,6 +468,17 @@ public final class SimulatedGame implements GameClient, InputBackend {
             }
             return out;
         }
+        SimWidget hitWidget = interfaceHit(p);
+        if (hitWidget != null) {
+            addWidgetOptions(hitWidget, out);
+            return out;
+        }
+        if (modalOpen() && MODAL.contains(p)) {
+            return out;   // dead area of an open shop / tanner window
+        }
+        if (inputOpen && CHATBOX_RECT.contains(p)) {
+            return out;
+        }
         if (INVENTORY.contains(p)) {
             for (int s = 0; s < 28; s++) {
                 if (inventory[s] != null && layout.inventorySlot(s).contains(p)) {
@@ -444,6 +487,11 @@ public final class SimulatedGame implements GameClient, InputBackend {
                     if (bankOpen) {
                         out.add(new Option("Deposit-1", it.name(), () -> deposit(it.id(), 1)));
                         out.add(new Option("Deposit-All", it.name(), () -> deposit(it.id(), Integer.MAX_VALUE)));
+                    } else if (selectedSlot >= 0 && inventory[selectedSlot] != null) {
+                        Item sel = inventory[selectedSlot];
+                        int src = selectedSlot;
+                        // Clicking the selected item itself just clears the selection.
+                        out.add(new Option("Use", sel.name() + " -> " + it.name(), slot == src ? () -> { } : () -> useItemOnItem(src, slot)));
                     } else {
                         for (String a : it.actions()) {
                             out.add(new Option(a, it.name(), () -> itemAction(slot, a)));
@@ -456,11 +504,14 @@ public final class SimulatedGame implements GameClient, InputBackend {
         if (MINIMAP.contains(p)) {
             if (p.distance(MINIMAP.center()) <= MINIMAP.width() / 2) {
                 Tile t = unproject(p.x(), p.y(), MINIMAP.center(), MM_SCALE, MM_SCALE);
-                out.add(new Option("Walk here", "", () -> player.walkTo(t, null)));
+                out.add(new Option("Walk here", "", () -> {
+                    closeTransient();
+                    player.walkTo(t, null);
+                }));
             }
             return out;
         }
-        if (!VIEWPORT.contains(p) || bankOpen) {
+        if (!VIEWPORT.contains(p) || bankOpen || modalOpen()) {
             return out;
         }
         // entities: nearer to the camera (larger screen y) are on top
@@ -468,16 +519,28 @@ public final class SimulatedGame implements GameClient, InputBackend {
         for (SimNpc n : npcs) if (n.boundsUnlocked() != null && n.boundsUnlocked().contains(p)) hits.add(n);
         for (SimObject o : objects) if (o.boundsUnlocked() != null && o.boundsUnlocked().contains(p)) hits.add(o);
         for (SimGroundItem g : ground) if (g.boundsUnlocked() != null && g.boundsUnlocked().contains(p)) hits.add(g);
+        for (ServiceNpc n : serviceNpcs) if (n.boundsUnlocked() != null && n.boundsUnlocked().contains(p)) hits.add(n);
         hits.sort((a, b) -> Double.compare(b.boundsUnlocked().center().y(), a.boundsUnlocked().center().y()));
-        for (SimEntity e : hits) {
-            for (String a : e.actionsUnlocked()) {
-                if (!a.equals("Examine")) {
-                    out.add(new Option(a, e.name, () -> entityAction(e, a)));
+        if (selectedSlot >= 0 && inventory[selectedSlot] != null) {
+            String sel = inventory[selectedSlot].name();
+            int src = selectedSlot;
+            for (SimEntity e : hits) {
+                if (!(e instanceof SimGroundItem)) out.add(new Option("Use", sel + " -> " + e.name, () -> useItemOnEntity(src, e)));
+            }
+        } else {
+            for (SimEntity e : hits) {
+                for (String a : e.actionsUnlocked()) {
+                    if (!a.equals("Examine")) {
+                        out.add(new Option(a, e.name, () -> entityAction(e, a)));
+                    }
                 }
             }
         }
         Tile t = unproject(p.x(), p.y(), VIEWPORT.center(), SCALE_X, SCALE_Y);
-        out.add(new Option("Walk here", "", () -> player.walkTo(t, null)));
+        out.add(new Option("Walk here", "", () -> {
+            if (!pending.isEmpty() || !openGroups.isEmpty()) closeTransient();
+            player.walkTo(t, null);
+        }));
         return out;
     }
 
@@ -538,6 +601,14 @@ public final class SimulatedGame implements GameClient, InputBackend {
             case "Bank" -> player.walkTo(e.tile, () -> bankOpen = true);
             case "Attack" -> player.walkTo(e.tile, () -> player.startAttacking((SimNpc) e));
             case "Take" -> player.walkTo(e.tile, () -> take((SimGroundItem) e));
+            case "Talk-to" -> {
+                closeTransient();
+                player.walkTo(e.tile, () -> talkTo(e));
+            }
+            case "Trade" -> {
+                closeTransient();
+                player.walkTo(e.tile, () -> trade(e));
+            }
             default -> gameMessage("Nothing interesting happens.");
         }
     }
@@ -550,6 +621,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
                 inventory[slot] = null;
                 ground.add(new SimGroundItem(it.id(), it.name(), it.quantity(), player.tile, tick));
             }
+            case "Use" -> selectedSlot = slot;
+            case "Examine" -> gameMessage(examineText(it));
             case "Wield" -> {
                 inventory[slot] = null;
                 equipment.removeIf(e -> e.slot() == 3);
@@ -654,6 +727,614 @@ public final class SimulatedGame implements GameClient, InputBackend {
 
     // ------------------------------------------------------------------ entities
 
+    // ================================================================== interfaces, dialogue, services (2026-12-02)
+    //
+    // Mirrors how the real client behaves so the API's waits are exercised: client-side things
+    // (selecting an item, typing into the input, choosing a Make-X quantity) happen at once;
+    // server responses (the next dialogue line, an interface opening, items changing) happen on
+    // the next game tick. Group / component numbers follow OSRS (they are the sim's own constants;
+    // the API only sees them through knownGroup / knownComponent).
+
+    public static final int GROUP_BANK = 12;
+    public static final int GROUP_INVENTORY = 149;
+    public static final int GROUP_CHATBOX = 162;
+    public static final int GROUP_PLAYER_CHAT = 217;
+    public static final int GROUP_OPTIONS = 219;
+    public static final int GROUP_NPC_CHAT = 231;
+    public static final int GROUP_MAKE_X = 270;
+    public static final int GROUP_SHOP = 300;
+    public static final int GROUP_TANNING = 324;
+
+    public static final int COINS = 995;
+    public static final int COWHIDE = 1739;
+    public static final int LEATHER = 1741;
+    public static final int HARD_LEATHER = 1743;
+    public static final int IRON_ORE = 440;
+    public static final int IRON_ORE_NOTED = 441;
+    public static final int KNIFE = 946;
+    public static final int ARROW_SHAFT = 52;
+    public static final int BRONZE_PICKAXE = 1265;
+
+    private static final int CHAT_NAME = 4, CHAT_CONTINUE = 5, CHAT_TEXT = 6;
+    private static final int OPTIONS_LIST = 1;
+    private static final int MES_LAYER = 0x27, MES_TEXT = 0x2b, MES_INPUT = 0x3a;
+    private static final Rect CHATBOX_RECT = new Rect(7, 345, 506, 130);
+    private static final Rect MODAL = new Rect(60, 30, 400, 280);
+
+    /** Open interfaces (other than the always-open chatbox / inventory / bank), group -> root. */
+    private final java.util.Map<Integer, SimWidget> openGroups = new java.util.LinkedHashMap<>();
+    /** Server responses to run at the start of the next tick. */
+    private final List<Runnable> pending = new ArrayList<>();
+    private final List<ServiceNpc> serviceNpcs = new ArrayList<>();
+    private int selectedSlot = -1;
+    private boolean inputOpen;
+    private String inputPrompt = "";
+    private final StringBuilder inputText = new StringBuilder();
+    private java.util.function.IntConsumer inputHandler;
+    private boolean inputServerSide;
+    private Runnable continueHandler;
+    private List<Runnable> optionHandlers = List.of();
+    private int makeXQuantity = 1;
+    private int makingRemaining;
+    private int makingCooldown;
+    private String makingWhat = "";
+
+    private void buildServices() {
+        serviceNpcs.add(new ServiceNpc(2320, "Tanner", new Tile(BASE_X + 32, BASE_Y + 6), List.of("Talk-to", "Trade", "Examine")));
+        serviceNpcs.add(new ServiceNpc(1614, "Phials", new Tile(BASE_X + 35, BASE_Y + 6), List.of("Talk-to", "Examine")));
+        serviceNpcs.add(new ServiceNpc(2813, "Shop keeper", new Tile(BASE_X + 38, BASE_Y + 6), List.of("Talk-to", "Trade", "Examine")));
+    }
+
+    // ------------------------------------------------------------------ GameClient: interfaces
+
+    @Override
+    public synchronized Set<Integer> openInterfaces() {
+        Set<Integer> s = new HashSet<>(openGroups.keySet());
+        s.add(GROUP_CHATBOX);
+        s.add(GROUP_INVENTORY);
+        if (bankOpen) s.add(GROUP_BANK);
+        return s;
+    }
+
+    @Override
+    public synchronized Optional<org.bbnors.api.model.InterfaceTree> interfaceTree(int group) {
+        SimWidget root;
+        if (group == GROUP_CHATBOX) root = chatboxRoot();
+        else if (group == GROUP_INVENTORY) root = inventoryRoot();
+        else if (group == GROUP_BANK && bankOpen) root = bankRoot();
+        else root = openGroups.get(group);
+        if (root == null) return Optional.empty();
+        return Optional.of(new org.bbnors.api.model.InterfaceTree(group, tick, List.of(root.toNode(-1, false))));
+    }
+
+    @Override
+    public int knownGroup(org.bbnors.api.model.KnownInterface kind) {
+        return switch (kind) {
+            case DIALOGUE_NPC -> GROUP_NPC_CHAT;
+            case DIALOGUE_PLAYER -> GROUP_PLAYER_CHAT;
+            case DIALOGUE_OPTIONS -> GROUP_OPTIONS;
+            case CHATBOX -> GROUP_CHATBOX;
+            case MAKE_X -> GROUP_MAKE_X;
+            case TANNING -> GROUP_TANNING;
+            case SHOP -> GROUP_SHOP;
+            case BANK -> GROUP_BANK;
+            case INVENTORY -> GROUP_INVENTORY;
+            default -> -1;   // sprite / message / level-up / anvil boxes are not simulated
+        };
+    }
+
+    @Override
+    public int knownComponent(org.bbnors.api.model.KnownComponent c) {
+        return switch (c) {
+            case NPC_NAME -> pack(GROUP_NPC_CHAT, CHAT_NAME);
+            case NPC_TEXT -> pack(GROUP_NPC_CHAT, CHAT_TEXT);
+            case NPC_CONTINUE -> pack(GROUP_NPC_CHAT, CHAT_CONTINUE);
+            case PLAYER_NAME -> pack(GROUP_PLAYER_CHAT, CHAT_NAME);
+            case PLAYER_TEXT -> pack(GROUP_PLAYER_CHAT, CHAT_TEXT);
+            case PLAYER_CONTINUE -> pack(GROUP_PLAYER_CHAT, CHAT_CONTINUE);
+            case OPTIONS_LIST -> pack(GROUP_OPTIONS, OPTIONS_LIST);
+            case INPUT_LAYER -> pack(GROUP_CHATBOX, MES_LAYER);
+            case INPUT_PROMPT -> pack(GROUP_CHATBOX, MES_TEXT);
+            case INPUT_TEXT -> pack(GROUP_CHATBOX, MES_INPUT);
+            default -> -1;
+        };
+    }
+
+    @Override
+    public synchronized Optional<Item> selectedItem() {
+        return selectedSlot >= 0 && inventory[selectedSlot] != null ? Optional.of(inventory[selectedSlot]) : Optional.empty();
+    }
+
+    @Override
+    public synchronized boolean selectionActive() {
+        return selectedSlot >= 0;
+    }
+
+    private static int pack(int group, int child) {
+        return org.bbnors.api.model.WidgetNode.pack(group, child);
+    }
+
+    // ------------------------------------------------------------------ test hooks
+
+    /** Puts an item in the inventory (stacks if stackable). Returns false if there is no room. */
+    public synchronized boolean giveItem(int id, String name, int qty, boolean noted, boolean stackable) {
+        if (stackable) {
+            for (int s = 0; s < 28; s++) {
+                Item i = inventory[s];
+                if (i != null && i.id() == id) {
+                    inventory[s] = new Item(id, name, i.quantity() + qty, s, i.actions(), noted, true);
+                    return true;
+                }
+            }
+            for (int s = 0; s < 28; s++) {
+                if (inventory[s] == null) {
+                    inventory[s] = new Item(id, name, qty, s, List.of("Use", "Drop", "Examine"), noted, true);
+                    return true;
+                }
+            }
+            return false;
+        }
+        for (int n = 0; n < qty; n++) {
+            boolean placed = false;
+            for (int s = 0; s < 28 && !placed; s++) {
+                if (inventory[s] == null) {
+                    inventory[s] = new Item(id, name, 1, s, List.of("Use", "Drop", "Examine"), false, false);
+                    placed = true;
+                }
+            }
+            if (!placed) return false;
+        }
+        return true;
+    }
+
+    /** Empties the inventory (tests that need exact free-slot counts). */
+    public synchronized void clearInventory() {
+        java.util.Arrays.fill(inventory, null);
+        selectedSlot = -1;
+    }
+
+    /** Opens an NPC dialogue line directly (tests). */
+    public synchronized void showNpcDialogue(String npc, String text) {
+        npcChat(npc, text, () -> { });
+    }
+
+    /** Opens the tanning interface directly (tests). */
+    public synchronized void openTanning() {
+        showTanning();
+    }
+
+    // ------------------------------------------------------------------ interface helpers
+
+    private boolean modalOpen() {
+        return openGroups.containsKey(GROUP_TANNING) || openGroups.containsKey(GROUP_SHOP);
+    }
+
+    private SimWidget interfaceHit(Vec2 p) {
+        SimWidget best = null;
+        for (SimWidget root : openGroups.values()) {
+            SimWidget w = root.hit(p, false);
+            if (w != null) best = w;
+        }
+        if (inputOpen) return null;   // the input layer covers the chatbox
+        return best;
+    }
+
+    private void addWidgetOptions(SimWidget w, List<Option> out) {
+        if (!w.ops.isEmpty()) {
+            String target = org.bbnors.api.model.WidgetNode.plain(w.name);
+            for (java.util.Map.Entry<String, Runnable> e : w.ops.entrySet()) out.add(new Option(e.getKey(), target, e.getValue()));
+        } else if (w.onClick != null) {
+            out.add(new Option(w.clickVerb, "", w.onClick));
+        }
+    }
+
+    /** The server answers next tick: the current chat line stays up until then, then is replaced. */
+    private void later(Runnable r) {
+        pending.add(() -> {
+            closeChatInterfaces();
+            r.run();
+        });
+    }
+
+    private void closeChatInterfaces() {
+        openGroups.remove(GROUP_NPC_CHAT);
+        openGroups.remove(GROUP_PLAYER_CHAT);
+        openGroups.remove(GROUP_OPTIONS);
+        openGroups.remove(GROUP_MAKE_X);
+        continueHandler = null;
+        optionHandlers = List.of();
+    }
+
+    /** Moving or clicking the world closes dialogues and interfaces and stops production (as in game). */
+    private void closeTransient() {
+        closeChatInterfaces();
+        openGroups.remove(GROUP_TANNING);
+        openGroups.remove(GROUP_SHOP);
+        inputOpen = false;
+        makingRemaining = 0;
+    }
+
+    private Rect chat(double dx, double dy, double w, double h) {
+        return new Rect(CHATBOX_RECT.x() + dx, CHATBOX_RECT.y() + dy, w, h);
+    }
+
+    private void npcChat(String npc, String text, Runnable next) {
+        chatLine(GROUP_NPC_CHAT, npc, text, next);
+    }
+
+    private void playerChat(String text, Runnable next) {
+        chatLine(GROUP_PLAYER_CHAT, player.name, text, next);
+    }
+
+    private void chatLine(int group, String speaker, String text, Runnable next) {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(group, 0).bounds(CHATBOX_RECT);
+        root.add(new SimWidget(group, CHAT_NAME).text("<col=800000>" + speaker + "</col>").bounds(chat(120, 8, 300, 16)));
+        root.add(new SimWidget(group, CHAT_CONTINUE).text("<col=0000ff>Click here to continue</col>").bounds(chat(170, 100, 170, 16))
+                .click("Continue", () -> continueChat()));
+        root.add(new SimWidget(group, CHAT_TEXT).text(text).bounds(chat(120, 30, 300, 60)));
+        openGroups.put(group, root);
+        continueHandler = next;
+    }
+
+    private void continueChat() {
+        Runnable next = continueHandler;
+        if (next == null) return;
+        continueHandler = null;   // one response per line, even if clicked twice
+        later(next);
+    }
+
+    private void showOptions(String title, List<String> labels, List<Runnable> handlers) {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_OPTIONS, 0).bounds(CHATBOX_RECT);
+        SimWidget list = new SimWidget(GROUP_OPTIONS, OPTIONS_LIST).bounds(CHATBOX_RECT);
+        list.add(new SimWidget(GROUP_OPTIONS, OPTIONS_LIST, 0).text("<col=800000>" + title + "</col>").bounds(chat(150, 6, 200, 16)));
+        for (int i = 0; i < labels.size(); i++) {
+            Runnable h = handlers.get(i);
+            list.add(new SimWidget(GROUP_OPTIONS, OPTIONS_LIST, i + 1).text(labels.get(i)).bounds(chat(100, 26 + i * 20, 300, 16))
+                    .click("Continue", () -> chooseOption(h)));
+        }
+        root.add(list);
+        openGroups.put(GROUP_OPTIONS, root);
+        optionHandlers = List.copyOf(handlers);
+    }
+
+    private void chooseOption(Runnable h) {
+        if (optionHandlers.isEmpty()) return;
+        optionHandlers = List.of();
+        later(h);
+    }
+
+    /** Shows "Enter amount:". Client-side handlers run on Enter; server-side ones next tick. */
+    private void openInput(String prompt, java.util.function.IntConsumer handler, boolean serverSide) {
+        inputOpen = true;
+        inputPrompt = prompt;
+        inputText.setLength(0);
+        inputHandler = handler;
+        inputServerSide = serverSide;
+    }
+
+    private void submitInput() {
+        inputOpen = false;
+        if (inputText.length() == 0) return;
+        int v = (int) Math.min(Integer.MAX_VALUE, Long.parseLong(inputText.toString()));
+        java.util.function.IntConsumer h = inputHandler;
+        if (inputServerSide) pending.add(() -> h.accept(v));
+        else h.accept(v);
+    }
+
+    private SimWidget chatboxRoot() {
+        SimWidget root = new SimWidget(GROUP_CHATBOX, 0).bounds(CHATBOX_RECT);
+        SimWidget layer = new SimWidget(GROUP_CHATBOX, MES_LAYER).bounds(CHATBOX_RECT).hidden(!inputOpen);
+        layer.add(new SimWidget(GROUP_CHATBOX, MES_TEXT).text(inputPrompt).bounds(chat(150, 30, 200, 16)));
+        layer.add(new SimWidget(GROUP_CHATBOX, MES_INPUT).text(inputText + "*").bounds(chat(150, 50, 200, 16)));
+        root.add(layer);
+        return root;
+    }
+
+    private SimWidget inventoryRoot() {
+        SimWidget root = new SimWidget(GROUP_INVENTORY, 0).bounds(INVENTORY);
+        for (int s = 0; s < 28; s++) {
+            Item i = inventory[s];
+            SimWidget w = new SimWidget(GROUP_INVENTORY, 0, s).bounds(layout.inventorySlot(s));
+            if (i != null) w.item(i.id(), i.quantity()).name("<col=ff9040>" + i.name() + "</col>");
+            root.add(w);
+        }
+        return root;
+    }
+
+    private SimWidget bankRoot() {
+        SimWidget root = new SimWidget(GROUP_BANK, 0).bounds(BANK_UI);
+        root.add(new SimWidget(GROUP_BANK, 1).text("Deposit inventory").bounds(layout.bankDepositInventory()).click("Deposit inventory", this::depositInventory));
+        root.add(new SimWidget(GROUP_BANK, 2).text("Close").bounds(layout.bankClose()).click("Close", () -> bankOpen = false));
+        return root;
+    }
+
+    // ------------------------------------------------------------------ items: selection, use, examine
+
+    private int count(int id) {
+        int n = 0;
+        for (Item i : inventory) if (i != null && i.id() == id) n += i.quantity();
+        return n;
+    }
+
+    /** Removes {@code qty} of item {@code id} (from stacks or single slots). */
+    private void remove(int id, int qty) {
+        for (int s = 0; s < 28 && qty > 0; s++) {
+            Item i = inventory[s];
+            if (i == null || i.id() != id) continue;
+            int take = Math.min(qty, i.quantity());
+            qty -= take;
+            inventory[s] = i.quantity() - take <= 0 ? null
+                    : new Item(i.id(), i.name(), i.quantity() - take, s, i.actions(), i.noted(), i.stackable());
+            if (inventory[s] == null && selectedSlot == s) selectedSlot = -1;
+        }
+    }
+
+    private static String examineText(Item i) {
+        if (i.noted()) return "Swap this note at any bank for the equivalent item.";
+        return switch (i.id()) {
+            case KNIFE -> "A dangerous looking knife.";
+            case LOGS -> "Logs cut from a tree.";
+            case COINS -> "Lovely money!";
+            case AXE -> "A woodcutter's axe.";
+            default -> "It's " + (i.name().matches("(?i)^[aeiou].*") ? "an " : "a ") + i.name().toLowerCase() + ".";
+        };
+    }
+
+    private void useItemOnItem(int src, int dst) {
+        Item a = inventory[src], b = inventory[dst];
+        if (a == null || b == null) return;
+        boolean knifeLogs = (a.id() == KNIFE && b.id() == LOGS) || (a.id() == LOGS && b.id() == KNIFE);
+        pending.add(() -> {
+            if (knifeLogs) {
+                openMakeX("What would you like to make?", List.of("Arrow shafts", "Shortbow (u)"),
+                        List.of(this::makeArrowShafts, q -> gameMessage("You need a Fletching level of 5 to make that.")));
+            } else {
+                gameMessage("Nothing interesting happens.");
+            }
+        });
+    }
+
+    private void useItemOnEntity(int slot, SimEntity e) {
+        Item it = inventory[slot];
+        if (it == null) return;
+        closeTransient();
+        player.walkTo(e.tile, () -> {
+            Item cur = inventory[slot];
+            if (cur == null || cur.id() != it.id()) return;
+            if (e instanceof ServiceNpc && e.name.equals("Phials") && cur.noted()) {
+                phialsOptions(cur);
+            } else {
+                gameMessage("Nothing interesting happens.");
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ Make-X (fletching)
+
+    private void openMakeX(String title, List<String> products, List<java.util.function.IntConsumer> makers) {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_MAKE_X, 0).bounds(CHATBOX_RECT);
+        root.add(new SimWidget(GROUP_MAKE_X, 5).text(title).bounds(chat(150, 4, 220, 16)));
+        int[][] q = {{7, 1}, {8, 5}, {9, 10}, {11, -1}, {12, Integer.MAX_VALUE}};
+        String[] qLabel = {"1", "5", "10", "X", "All"};
+        for (int i = 0; i < q.length; i++) {
+            int amount = q[i][1];
+            Runnable set = amount == -1 ? () -> openInput("Enter amount:", v -> makeXQuantity = v, false) : () -> makeXQuantity = amount;
+            root.add(new SimWidget(GROUP_MAKE_X, q[i][0]).text(qLabel[i]).bounds(chat(300 + i * 40, 26, 34, 20)).click("Select", set));
+        }
+        for (int i = 0; i < products.size(); i++) {
+            java.util.function.IntConsumer maker = makers.get(i);
+            root.add(new SimWidget(GROUP_MAKE_X, 15 + i).name("<col=ff9040>" + products.get(i) + "</col>")
+                    .item(i == 0 ? ARROW_SHAFT : 50, 1).bounds(chat(20 + i * 120, 55, 100, 65))
+                    .op("Make", () -> {
+                        int amount = makeXQuantity;
+                        openGroups.remove(GROUP_MAKE_X);
+                        pending.add(() -> maker.accept(amount));
+                    }));
+        }
+        openGroups.put(GROUP_MAKE_X, root);
+    }
+
+    private void makeArrowShafts(int amount) {
+        makingWhat = "Arrow shafts";
+        makingRemaining = amount;
+        makingCooldown = 1;
+        player.animation = 1248;
+    }
+
+    private void stepProduction() {
+        if (makingRemaining <= 0) return;
+        if (--makingCooldown > 0) return;
+        if (count(LOGS) == 0) {
+            makingRemaining = 0;
+            player.animation = -1;
+            gameMessage("You have run out of logs.");
+            return;
+        }
+        remove(LOGS, 1);
+        giveItem(ARROW_SHAFT, "Arrow shaft", 15, false, true);
+        gameMessage("You carefully cut the wood into 15 arrow shafts.");
+        gainXp(Skill.FLETCHING, 5);
+        makingRemaining--;
+        makingCooldown = 2;
+        if (makingRemaining == 0 || count(LOGS) == 0) player.animation = -1;
+    }
+
+    /** What the sim is producing right now ("" when idle). */
+    public synchronized String producing() {
+        return makingRemaining > 0 ? makingWhat : "";
+    }
+
+    // ------------------------------------------------------------------ service NPCs
+
+    private void talkTo(SimEntity e) {
+        switch (e.name) {
+            case "Tanner" -> npcChat("Tanner", "Greetings friend. I am a manufacturer of leather.", this::tannerOptions);
+            case "Phials" -> npcChat("Phials", "Hello there. Use your banknotes on me and I'll exchange them for 5 coins each.", () -> { });
+            case "Shop keeper" -> npcChat("Shop keeper", "Can I help you at all?", () -> showOptions("Select an Option",
+                    List.of("Yes please. What are you selling?", "No thanks."),
+                    List.of(this::showShop, () -> playerChat("No thanks.", () -> { }))));
+            default -> gameMessage("Nothing interesting happens.");
+        }
+    }
+
+    private void tannerOptions() {
+        showOptions("Select an Option", List.of("Can I buy some leather then?", "Leather is rather weak stuff."),
+                List.of(() -> playerChat("Can I buy some leather then?", () -> npcChat("Tanner",
+                                "I make leather from animal hides. Bring me some cowhides and one gold coin per hide.", this::showTanning)),
+                        () -> playerChat("Leather is rather weak stuff.", () -> npcChat("Tanner",
+                                "Normal leather may be quite weak, but it's very cheap.", () -> { }))));
+    }
+
+    private void trade(SimEntity e) {
+        switch (e.name) {
+            case "Tanner" -> showTanning();
+            case "Shop keeper" -> showShop();
+            default -> gameMessage("Nothing interesting happens.");
+        }
+    }
+
+    // ---- tanner
+
+    private void showTanning() {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_TANNING, 0).bounds(MODAL);
+        root.add(new SimWidget(GROUP_TANNING, 0x5b).bounds(new Rect(MODAL.x() + MODAL.width() - 26, MODAL.y() + 4, 22, 22))
+                .op("Close", () -> openGroups.remove(GROUP_TANNING)));
+        String[] names = {"Soft leather", "Hard leather"};
+        int[] cost = {1, 3};
+        int[] product = {LEATHER, HARD_LEATHER};
+        for (int i = 0; i < 2; i++) {
+            Rect b = new Rect(MODAL.x() + 30 + i * 130, MODAL.y() + 60, 110, 90);
+            int type = i;
+            SimWidget button = new SimWidget(GROUP_TANNING, 0x5c + i).bounds(b);
+            for (String q : new String[]{"1", "5", "X", "All"}) {
+                int n = q.equals("All") ? Integer.MAX_VALUE : q.equals("X") ? -1 : Integer.parseInt(q);
+                button.op("Tan " + q, n == -1
+                        ? () -> openInput("Enter amount:", v -> tan(type, v, names[type], cost[type], product[type]), true)
+                        : () -> pending.add(() -> tan(type, n, names[type], cost[type], product[type])));
+            }
+            root.add(button);
+            root.add(new SimWidget(GROUP_TANNING, 0x6c + i).text(names[i]).bounds(new Rect(b.x() + 10, b.y() + 60, 90, 14)));
+            root.add(new SimWidget(GROUP_TANNING, 0x74 + i).text(cost[i] + " coins").bounds(new Rect(b.x() + 10, b.y() + b.height() + 6, 90, 14)));
+        }
+        openGroups.put(GROUP_TANNING, root);
+    }
+
+    private void tan(int type, int wanted, String name, int cost, int productId) {
+        int hides = count(COWHIDE);
+        if (hides == 0) {
+            gameMessage("You don't have any hides to tan.");
+            return;
+        }
+        int affordable = count(COINS) / cost;
+        int n = Math.min(Math.min(wanted, hides), affordable);
+        if (n <= 0) {
+            gameMessage("You don't have enough coins to tan that many hides.");
+            return;
+        }
+        remove(COINS, n * cost);
+        for (int s = 0, done = 0; s < 28 && done < n; s++) {
+            if (inventory[s] != null && inventory[s].id() == COWHIDE) {
+                inventory[s] = new Item(productId, name.equals("Soft leather") ? "Leather" : "Hard leather", 1, s, List.of("Use", "Drop", "Examine"));
+                done++;
+            }
+        }
+        openGroups.remove(GROUP_TANNING);
+        gameMessage("The tanner tans " + n + " cowhide" + (n == 1 ? "" : "s") + " for you.");
+    }
+
+    // ---- note exchanger
+
+    private void phialsOptions(Item note) {
+        int notes = count(note.id());
+        showOptions("Select an Option",
+                List.of("Exchange '" + note.name() + "': 5 coins", "Exchange 5: 25 coins", "Exchange All: " + notes * 5 + " coins",
+                        "Exchange X", "Cancel"),
+                List.of(() -> exchange(note, 1), () -> exchange(note, 5), () -> exchange(note, Integer.MAX_VALUE),
+                        () -> openInput("Enter amount:", v -> exchange(note, v), true), () -> { }));
+    }
+
+    private void exchange(Item note, int wanted) {
+        int notes = count(note.id());
+        if (notes == 0) return;
+        if (freeSlots() == 0) {
+            gameMessage("You don't have enough inventory space.");
+            return;
+        }
+        if (count(COINS) < 5) {
+            gameMessage("You don't have enough coins.");
+            return;
+        }
+        int n = Math.min(Math.min(wanted, notes), Math.min(freeSlots(), count(COINS) / 5));
+        remove(COINS, n * 5);
+        remove(note.id(), n);
+        int unnoted = note.id() - 1;   // the sim's notes are id + 1, like OSRS
+        for (int i = 0; i < n; i++) giveItem(unnoted, note.name(), 1, false, false);
+        gameMessage("Phials exchanges " + n + " banknote" + (n == 1 ? "" : "s") + " for you.");
+    }
+
+    // ---- shop
+
+    private final int[] shopStock = {5, 10};
+
+    private void showShop() {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_SHOP, 0).bounds(MODAL);
+        root.add(new SimWidget(GROUP_SHOP, 1).text("General Store").bounds(new Rect(MODAL.x() + 140, MODAL.y() + 6, 120, 16)));
+        root.add(new SimWidget(GROUP_SHOP, 11).bounds(new Rect(MODAL.x() + MODAL.width() - 26, MODAL.y() + 4, 22, 22))
+                .op("Close", () -> openGroups.remove(GROUP_SHOP)));
+        SimWidget items = new SimWidget(GROUP_SHOP, 16).bounds(new Rect(MODAL.x() + 20, MODAL.y() + 40, 360, 200));
+        int[] ids = {BRONZE_PICKAXE, KNIFE};
+        String[] names = {"Bronze pickaxe", "Knife"};
+        int[] price = {1, 6};
+        for (int i = 0; i < ids.length; i++) {
+            int k = i;
+            SimWidget w = new SimWidget(GROUP_SHOP, 16, i).item(ids[i], shopStock[i]).name("<col=ff9040>" + names[i] + "</col>")
+                    .bounds(new Rect(MODAL.x() + 30 + i * 50, MODAL.y() + 50, 36, 32));
+            w.op("Value", () -> pending.add(() -> gameMessage(names[k] + ": currently costs " + price[k] + " coins.")));
+            for (int n : new int[]{1, 5, 10}) {
+                w.op("Buy " + n, () -> pending.add(() -> buy(k, ids[k], names[k], price[k], n)));
+            }
+            items.add(w);
+        }
+        root.add(items);
+        openGroups.put(GROUP_SHOP, root);
+    }
+
+    private void buy(int k, int id, String name, int price, int wanted) {
+        if (freeSlots() == 0) {
+            gameMessage("You don't have enough inventory space.");
+            return;
+        }
+        if (count(COINS) < price) {
+            gameMessage("You don't have enough coins.");
+            return;
+        }
+        int n = Math.min(Math.min(wanted, shopStock[k]), Math.min(freeSlots(), count(COINS) / price));
+        remove(COINS, n * price);
+        giveItem(id, name, n, false, false);
+        shopStock[k] -= n;
+        if (openGroups.containsKey(GROUP_SHOP)) showShop();   // refresh stock numbers
+    }
+
+    private final class ServiceNpc extends SimEntity implements Npc {
+        final List<String> acts;
+
+        ServiceNpc(int id, String name, Tile tile, List<String> acts) {
+            super(id, name, tile);
+            this.acts = acts;
+        }
+
+        @Override List<String> actionsUnlocked() { return acts; }
+        @Override Rect boundsUnlocked() { return boundsAt(tile, 26, 44, 18); }
+        @Override public int animation() { return -1; }
+        @Override public boolean moving() { return false; }
+        @Override public double health() { return -1; }
+    }
+
     private abstract class SimEntity implements org.bbnors.api.model.Entity {
         final int id;
         final String name;
@@ -697,6 +1378,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
             return depletedUntil > 0;
         }
 
+        /** A felled tree is a different object (a stump, id 1342) until it grows back, as in OSRS. */
+        @Override public int id() { synchronized (SimulatedGame.this) { return depleted() && id == 1276 ? 1342 : id; } }
         @Override String displayName() { return depleted() ? "Tree stump" : name; }
         @Override List<String> actionsUnlocked() { return depleted() ? List.of("Examine") : actions; }
         @Override Rect boundsUnlocked() { return boundsAt(tile, depleted() ? w * 0.7 : w, depleted() ? h * 0.4 : h, depleted() ? lift * 0.3 : lift); }
