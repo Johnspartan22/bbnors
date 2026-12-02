@@ -13,8 +13,8 @@ public class ExamplesTest {
     @Test
     public void examplesAreDiscoveredThroughServiceLoader() {
         org.bbnors.api.script.ScriptRegistry r = new org.bbnors.api.script.ScriptRegistry();
-        assertEquals(4, r.discover(getClass().getClassLoader()));
-        assertEquals(java.util.List.of("chickens", "goblins", "web-recorder", "woodcutter"), r.ids());
+        assertEquals(5, r.discover(getClass().getClassLoader()));
+        assertEquals(java.util.List.of("chickens", "goblins", "stats-probe", "web-recorder", "woodcutter"), r.ids());
         assertTrue(r.create("woodcutter") instanceof Woodcutter);
     }
 

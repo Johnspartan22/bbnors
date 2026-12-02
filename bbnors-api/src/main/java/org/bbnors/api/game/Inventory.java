@@ -93,6 +93,34 @@ public final class Inventory {
         return items().stream().filter(i -> i.id() == id).mapToInt(Item::quantity).sum();
     }
 
+    /** First unnoted {@code name} stack (e.g. the ore you can actually smelt, not the note). */
+    public Optional<Item> firstUnnoted(String name) {
+        return first(i -> !i.noted() && i.name().equalsIgnoreCase(name));
+    }
+
+    /** First noted {@code name} stack. */
+    public Optional<Item> firstNoted(String name) {
+        return first(i -> i.noted() && i.name().equalsIgnoreCase(name));
+    }
+
+    /** Quantity of unnoted {@code name} ({@link #count(String)} counts notes too). */
+    public int countUnnoted(String name) {
+        return items().stream().filter(i -> !i.noted() && i.name().equalsIgnoreCase(name)).mapToInt(Item::quantity).sum();
+    }
+
+    /** Quantity of noted {@code name}. */
+    public int countNoted(String name) {
+        return items().stream().filter(i -> i.noted() && i.name().equalsIgnoreCase(name)).mapToInt(Item::quantity).sum();
+    }
+
+    /**
+     * Whether {@code name} could be added without a free slot: a stackable item (or note) of the
+     * same name and notedness is already in the inventory.
+     */
+    public boolean canStack(String name, boolean noted) {
+        return items().stream().anyMatch(i -> i.stackable() && i.noted() == noted && i.name().equalsIgnoreCase(name));
+    }
+
     public int usedSlots() {
         return items().size();
     }

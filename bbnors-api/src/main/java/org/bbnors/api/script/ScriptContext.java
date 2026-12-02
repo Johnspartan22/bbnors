@@ -2,10 +2,12 @@ package org.bbnors.api.script;
 
 import org.bbnors.api.game.Bank;
 import org.bbnors.api.game.CameraActions;
+import org.bbnors.api.game.Chat;
 import org.bbnors.api.game.Equipment;
 import org.bbnors.api.game.GameState;
 import org.bbnors.api.game.Interactions;
 import org.bbnors.api.game.Inventory;
+import org.bbnors.api.game.Stats;
 import org.bbnors.api.game.Walking;
 import org.bbnors.api.game.Widgets;
 import org.bbnors.api.model.Entity;
@@ -48,6 +50,8 @@ public final class ScriptContext {
     private final Bank bank;
     private final Equipment equipment;
     private final Widgets widgets;
+    private final Stats stats;
+    private final Chat chat;
     private final ActionTracker actions;
     private volatile ScriptRunner runner;
     private volatile String status = "";
@@ -76,6 +80,8 @@ public final class ScriptContext {
         this.bank = new Bank(state, engine, interactions, walking, rng.split());
         this.equipment = new Equipment(state, engine, inventory);
         this.widgets = new Widgets(state, interactions);
+        this.stats = new Stats(state);
+        this.chat = new Chat(state);
     }
 
     void bind(ScriptRunner r) {
@@ -96,6 +102,10 @@ public final class ScriptContext {
     public Bank bank() { return bank; }
     public Equipment equipment() { return equipment; }
     public Widgets widgets() { return widgets; }
+    /** Levels, boosts, HP, prayer, run energy, world, poison: the local player's stats. */
+    public Stats stats() { return stats; }
+    /** Recent chatbox messages (server feedback such as "You need a pickaxe..."). */
+    public Chat chat() { return chat; }
     public WebWalker web() { return walking.web(); }
 
     public Player player() { return state.localPlayer(); }

@@ -279,6 +279,15 @@ public class BbnorsPlugin extends Plugin implements ScriptLauncher {
         }
     }
 
+    /** Chat history for {@code ctx.chat()} (event-driven: no polling). */
+    @Subscribe
+    public void onChatMessage(net.runelite.api.events.ChatMessage event) {
+        RuneLiteGameClient gc = gameClient;
+        if (gc != null) {
+            gc.onChatMessage(event);
+        }
+    }
+
     @Subscribe
     public void onGameTick(GameTick event) {
         int currentTick = client.getTickCount();

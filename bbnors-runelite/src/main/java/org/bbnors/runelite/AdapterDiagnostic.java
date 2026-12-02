@@ -45,6 +45,8 @@ public final class AdapterDiagnostic {
 
         testSession(gc, sb);
         testLocalPlayer(gc, sb);
+        testStats(gc, sb);
+        testChat(gc, sb);
         testNpcs(gc, sb);
         testPlayers(gc, sb);
         testObjects(gc, sb);
@@ -63,6 +65,30 @@ public final class AdapterDiagnostic {
     }
 
     // ------------------------------------------------------------------ tests
+
+    private static void testStats(GameClient gc, StringBuilder sb) {
+        sb.append("\n--- Stats ---\n");
+        try {
+            org.bbnors.api.model.PlayerStats st = gc.stats();
+            sb.append("  stats() = ").append(st).append('\n');
+            check(sb, "stats.known", st.known(), "should be true when logged in");
+            check(sb, "stats.hp", st.maxHitpoints() >= 10, "max HP should be >= 10");
+            check(sb, "stats.world", st.world() > 300, "world should be > 300");
+        } catch (Exception e) {
+            fail(sb, "Stats", e);
+        }
+    }
+
+    private static void testChat(GameClient gc, StringBuilder sb) {
+        sb.append("\n--- Chat ---\n");
+        try {
+            java.util.List<org.bbnors.api.model.ChatMessage> m = gc.chatMessages();
+            sb.append("  chatMessages().size() = ").append(m.size()).append('\n');
+            if (!m.isEmpty()) sb.append("  last = ").append(m.get(m.size() - 1)).append('\n');
+        } catch (Exception e) {
+            fail(sb, "Chat", e);
+        }
+    }
 
     private static void testSession(GameClient gc, StringBuilder sb) {
         sb.append("\n--- Session ---\n");

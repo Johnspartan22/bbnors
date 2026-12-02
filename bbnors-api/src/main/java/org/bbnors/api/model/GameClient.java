@@ -110,6 +110,24 @@ public interface GameClient {
         return out;
     }
 
+    // ------------------------------------------------------------------ added 2026-12-01 (all optional)
+
+    /**
+     * Local player's levels, HP, prayer, run, special, world and poison status, as of the last
+     * game tick. Backends without stats return {@link PlayerStats#UNKNOWN}.
+     */
+    default PlayerStats stats() {
+        return PlayerStats.UNKNOWN;
+    }
+
+    /**
+     * Recent chatbox messages, oldest first, bounded (the RuneLite adapter keeps the last 100).
+     * Must be a thread-safe snapshot. Backends without chat return an empty list.
+     */
+    default List<ChatMessage> chatMessages() {
+        return List.of();
+    }
+
     /**
      * Extension point for backend-specific capabilities (skills, varbits, chat, prayers, ...)
      * that are not part of the core contract. Backends return an implementation of

@@ -1,5 +1,6 @@
 package org.bbnors.api.sim;
 
+import org.bbnors.api.model.ChatMessage;
 import org.bbnors.api.model.CollisionMap;
 import org.bbnors.api.model.GameClient;
 import org.bbnors.api.model.GameObject;
@@ -10,6 +11,8 @@ import org.bbnors.api.model.MenuEntry;
 import org.bbnors.api.model.MenuModel;
 import org.bbnors.api.model.Npc;
 import org.bbnors.api.model.Player;
+import org.bbnors.api.model.PlayerStats;
+import org.bbnors.api.model.Skill;
 import org.bbnors.api.model.Tile;
 import org.bbnors.api.model.Widget;
 import org.bbnors.api.path.GridPathFinder;
@@ -22,6 +25,7 @@ import org.bbnors.engine.camera.SimulatedCamera;
 import org.bbnors.engine.input.InputBackend;
 import org.bbnors.engine.input.MouseButton;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -96,10 +100,21 @@ public final class SimulatedGame implements GameClient, InputBackend {
     private int misclicks;
     private Consumer<String> messages = m -> { };
 
+    // stats + chat (2026-12-01)
+    private static final int CHAT_LIMIT = 100;
+    private final int[] realLevel = new int[Skill.count()];
+    private final int[] boostedLevel = new int[Skill.count()];
+    private final int[] experience = new int[Skill.count()];
+    private int runEnergy = 100;
+    private int poisonValue;
+    private final ArrayDeque<ChatMessage> chat = new ArrayDeque<>();
+    private long chatSeq;
+
     public SimulatedGame(Clock clock, long seed) {
         this.rng = new Rng(seed);
         this.camera = new SimulatedCamera(clock, 0, 300, 1.0);
         this.player = new SimPlayer(new Tile(BASE_X + 8, BASE_Y + 8));
+        initStats();
         buildWorld();
     }
 
@@ -140,6 +155,87 @@ public final class SimulatedGame implements GameClient, InputBackend {
 
     public void setMessageListener(Consumer<String> l) {
         messages = l;
+    }
+
+    // ------------------------------------------------------------------ stats + chat
+
+    private void initStats() {
+        for (Skill sk : Skill.values()) {
+            int xp = sk == Skill.HITPOINTS ? 1154 : 0;   // a fresh account: 10 HP, everything else 1
+            experience[sk.ordinal()] = xp;
+            realLevel[sk.ordinal()] = levelForXp(xp);
+            boostedLevel[sk.ordinal()] = realLevel[sk.ordinal()];
+        }
+    }
+
+    /** OSRS level for an XP amount (1..99). */
+    public static int levelForXp(int xp) {
+        int level = 1;
+        double points = 0;
+        for (int lvl = 1; lvl < 99; lvl++) {
+            points += Math.floor(lvl + 300 * Math.pow(2, lvl / 7.0));
+            if ((int) Math.floor(points / 4) > xp) break;
+            level = lvl + 1;
+        }
+        return level;
+    }
+
+    private void gainXp(Skill sk, int amount) {
+        int i = sk.ordinal();
+        int oldReal = realLevel[i];
+        experience[i] += amount;
+        realLevel[i] = levelForXp(experience[i]);
+        boostedLevel[i] += realLevel[i] - oldReal;  // a level-up raises the current level too
+    }
+
+    /** Records a game message in the chat history and forwards it to the message listener. */
+    private void gameMessage(String text) {
+        chat.addLast(new ChatMessage(++chatSeq, tick, ChatMessage.Type.GAME, "", text));
+        while (chat.size() > CHAT_LIMIT) chat.removeFirst();
+        messages.accept(text);
+    }
+
+    @Override
+    public synchronized PlayerStats stats() {
+        PlayerStats.Builder b = PlayerStats.builder().tick(tick).runEnergy(runEnergy).runEnabled(true)
+                .specialPercent(100).world(301).poisonValue(poisonValue);
+        for (Skill sk : Skill.values()) {
+            int i = sk.ordinal();
+            b.skill(sk, realLevel[i], boostedLevel[i], experience[i]);
+        }
+        return b.build();
+    }
+
+    @Override
+    public synchronized List<ChatMessage> chatMessages() {
+        return List.copyOf(chat);
+    }
+
+    /** Sets a skill's base XP (level follows) and current level (tests: boosts, drains, damage). */
+    public synchronized void setSkill(Skill sk, int xp, int boosted) {
+        experience[sk.ordinal()] = xp;
+        realLevel[sk.ordinal()] = levelForXp(xp);
+        boostedLevel[sk.ordinal()] = boosted;
+    }
+
+    /** Deals {@code amount} damage to the local player (HP floors at 0). */
+    public synchronized void damage(int amount) {
+        int i = Skill.HITPOINTS.ordinal();
+        boostedLevel[i] = Math.max(0, boostedLevel[i] - amount);
+    }
+
+    /** Sets the poison varp value (see {@link PlayerStats#poisonValue()}). */
+    public synchronized void setPoison(int value) {
+        poisonValue = value;
+    }
+
+    public synchronized void setRunEnergy(int value) {
+        runEnergy = value;
+    }
+
+    /** Injects a chat line (tests). */
+    public synchronized void addGameMessage(String text) {
+        gameMessage(text);
     }
 
     // ------------------------------------------------------------------ tick
@@ -232,7 +328,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         List<Item> out = new ArrayList<>();
         for (Item i : inventory) {
             if (i != null) {
-                out.add(bankOpen ? new Item(i.id(), i.name(), i.quantity(), i.slot(), List.of("Deposit-1", "Deposit-All")) : i);
+                out.add(bankOpen ? new Item(i.id(), i.name(), i.quantity(), i.slot(), List.of("Deposit-1", "Deposit-All"), i.noted(), i.stackable()) : i);
             }
         }
         return out;
@@ -442,7 +538,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
             case "Bank" -> player.walkTo(e.tile, () -> bankOpen = true);
             case "Attack" -> player.walkTo(e.tile, () -> player.startAttacking((SimNpc) e));
             case "Take" -> player.walkTo(e.tile, () -> take((SimGroundItem) e));
-            default -> messages.accept("Nothing interesting happens.");
+            default -> gameMessage("Nothing interesting happens.");
         }
     }
 
@@ -459,7 +555,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
                 equipment.removeIf(e -> e.slot() == 3);
                 equipment.add(new Item(it.id(), it.name(), 1, 3, List.of("Remove")));
             }
-            default -> messages.accept("Nothing interesting happens.");
+            default -> gameMessage("Nothing interesting happens.");
         }
     }
 
@@ -712,6 +808,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
                 } else if (rng.chance(0.3)) {
                     addItem(LOGS, "Logs", 1);
                     logsChopped++;
+                    gameMessage("You get some logs.");
+                    gainXp(Skill.WOODCUTTING, 25);
                     if (rng.chance(0.25)) {
                         chopping.depletedUntil = tick + 12;
                     }
@@ -732,7 +830,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
 
         void startChopping(SimObject tree) {
             if (!hasAxe()) {
-                messages.accept("You need an axe to chop down this tree.");
+                gameMessage("You need an axe to chop down this tree.");
                 return;
             }
             if (!tree.depleted() && freeSlots() > 0) {

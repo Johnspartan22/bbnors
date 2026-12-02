@@ -1,5 +1,6 @@
 package org.bbnors.runelite;
 
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.CollisionData;
 import net.runelite.api.Constants;
@@ -16,6 +17,7 @@ import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 
+import org.bbnors.api.model.ChatMessage;
 import org.bbnors.api.model.CollisionMap;
 import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.GameClient;
@@ -26,12 +28,16 @@ import org.bbnors.api.model.Item;
 import org.bbnors.api.model.MenuModel;
 import org.bbnors.api.model.Npc;
 import org.bbnors.api.model.Player;
+import org.bbnors.api.model.PlayerStats;
+import org.bbnors.api.model.Skill;
 import org.bbnors.core.geom.Vec2;
 import org.bbnors.engine.camera.CameraModel;
 
 import java.awt.Rectangle;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +72,13 @@ import java.util.Optional;
 public final class RuneLiteGameClient implements GameClient {
 
     private static final int VARP_RUN = 173;
+    /** Poison/venom state (see {@link PlayerStats#poisonValue()}). */
+    private static final int VARP_POISON = 102;
+    /** Special attack energy x10 (0..1000). */
+    private static final int VARP_SPECIAL = 300;
+    /** Stamina effect active (Varbits.RUN_SLOWED_DEPLETION_ACTIVE). */
+    private static final int VARBIT_STAMINA = 25;
+    private static final int CHAT_LIMIT = 100;
 
     private final Client client;
     private final ItemManager itemManager;
@@ -92,6 +105,21 @@ public final class RuneLiteGameClient implements GameClient {
     private volatile boolean runEnabled;
     private volatile org.bbnors.api.model.Tile walkDestination;
     private volatile SceneInfo scene;
+    private volatile PlayerStats snapshotStats = PlayerStats.UNKNOWN;
+
+    // ---- chat: written by onChatMessage (client thread), published as an immutable list ----
+    private final ArrayDeque<ChatMessage> chatBuffer = new ArrayDeque<>();
+    private long chatSeq;
+    private volatile List<ChatMessage> chatSnapshot = List.of();
+
+    /**
+     * Item definitions by id, filled on first sight. Only touched inside {@link #snapshot()} (client
+     * thread). Saves re-reading the composition and rebuilding the action list for every inventory,
+     * equipment and bank item on every tick.
+     */
+    private final Map<Integer, ItemInfo> itemInfo = new HashMap<>();
+
+    private record ItemInfo(String name, List<String> actions, boolean noted, boolean stackable) { }
 
     /** Collision flags and scene origin, copied each tick. */
     record SceneInfo(int baseX, int baseY, int plane, int[][][] flags) { }
@@ -233,6 +261,9 @@ public final class RuneLiteGameClient implements GameClient {
         // ---- local player ----
         net.runelite.api.Player lp = client.getLocalPlayer();
         RuneLitePlayer me = lp != null ? new RuneLitePlayer(lp, client, this, viewport) : null;
+
+        // ---- stats (after run, which it includes) ----
+        snapshotStats = readStats(lp);
         if (me != null) {
             live.put(lp, me);
             idleTicks = me.idle() ? idleTicks + 1 : 0;
@@ -394,17 +425,97 @@ public final class RuneLiteGameClient implements GameClient {
         for (int slot = 0; slot < raw.length; slot++) {
             net.runelite.api.Item ri = raw[slot];
             if (ri == null || ri.getId() == -1 || ri.getId() == 0) continue;
-            net.runelite.api.ItemComposition comp = itemManager.getItemComposition(ri.getId());
-            String name = comp != null && comp.getName() != null ? comp.getName() : "Unknown";
-            List<String> actions = new ArrayList<>();
-            if (comp != null && comp.getInventoryActions() != null) {
-                for (String act : comp.getInventoryActions()) {
-                    if (act != null) actions.add(act);
-                }
-            }
-            out.add(new Item(ri.getId(), name, ri.getQuantity(), slot, actions));
+            ItemInfo info = itemInfo(ri.getId());
+            out.add(new Item(ri.getId(), info.name(), ri.getQuantity(), slot, info.actions(), info.noted(), info.stackable()));
         }
         return Collections.unmodifiableList(out);
+    }
+
+    /** Cached item definition. Client thread only. Unresolved definitions are not cached. */
+    private ItemInfo itemInfo(int id) {
+        ItemInfo cached = itemInfo.get(id);
+        if (cached != null) return cached;
+        net.runelite.api.ItemComposition comp = itemManager.getItemComposition(id);
+        if (comp == null || comp.getName() == null || comp.getName().equals("null")) {
+            return new ItemInfo("Unknown", List.of(), false, false);
+        }
+        List<String> actions = new ArrayList<>();
+        if (comp.getInventoryActions() != null) {
+            for (String act : comp.getInventoryActions()) {
+                if (act != null) actions.add(act);
+            }
+        }
+        // getNote() is the note template id (799) for bank notes and -1 otherwise.
+        ItemInfo info = new ItemInfo(comp.getName(), List.copyOf(actions), comp.getNote() != -1, comp.isStackable());
+        itemInfo.put(id, info);
+        return info;
+    }
+
+    // ------------------------------------------------------------------ stats
+
+    @Override
+    public PlayerStats stats() {
+        return snapshotStats;
+    }
+
+    /** Reads levels, XP and status varps. Client thread only (called from {@link #snapshot()}). */
+    private PlayerStats readStats(net.runelite.api.Player lp) {
+        if (client.getGameState() != GameState.LOGGED_IN || lp == null) {
+            return PlayerStats.UNKNOWN;
+        }
+        PlayerStats.Builder b = PlayerStats.builder()
+                .tick(client.getTickCount())
+                .runEnergy(runEnergy)
+                .runEnabled(runEnabled)
+                .staminaActive(client.getVarbitValue(VARBIT_STAMINA) == 1)
+                .specialPercent(client.getVarpValue(VARP_SPECIAL) / 10)
+                .weight(client.getWeight())
+                .world(client.getWorld())
+                .poisonValue(client.getVarpValue(VARP_POISON))
+                .combatLevel(lp.getCombatLevel());
+        // Map by name so new or legacy RuneLite skills (e.g. OVERALL) never break the adapter.
+        for (net.runelite.api.Skill rs : net.runelite.api.Skill.values()) {
+            Optional<Skill> s = Skill.fromName(rs.name());
+            if (s.isPresent()) {
+                b.skill(s.get(), client.getRealSkillLevel(rs), client.getBoostedSkillLevel(rs), client.getSkillExperience(rs));
+            }
+        }
+        return b.build();
+    }
+
+    // ------------------------------------------------------------------ chat (event-driven)
+
+    @Override
+    public List<ChatMessage> chatMessages() {
+        return chatSnapshot;
+    }
+
+    /** Call from {@code @Subscribe onChatMessage} (client thread). */
+    public void onChatMessage(net.runelite.api.events.ChatMessage e) {
+        ChatMessage m = new ChatMessage(++chatSeq, client.getTickCount(), chatType(e.getType()),
+                clean(e.getName()), clean(e.getMessage()));
+        chatBuffer.addLast(m);
+        while (chatBuffer.size() > CHAT_LIMIT) chatBuffer.removeFirst();
+        chatSnapshot = List.copyOf(chatBuffer);
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.replaceAll("<[^>]+>", "").replace('\u00A0', ' ').trim();
+    }
+
+    /** Maps by constant name so renamed/added RuneLite message types can't break compilation. */
+    static ChatMessage.Type chatType(ChatMessageType t) {
+        if (t == null) return ChatMessage.Type.OTHER;
+        return switch (t.name()) {
+            case "GAMEMESSAGE", "ENGINE", "SPAM", "MESBOX", "WELCOME", "BROADCAST",
+                 "ITEM_EXAMINE", "NPC_EXAMINE", "OBJECT_EXAMINE" -> ChatMessage.Type.GAME;
+            case "PUBLICCHAT", "MODCHAT", "AUTOTYPER", "MODAUTOTYPER" -> ChatMessage.Type.PUBLIC;
+            case "PRIVATECHAT", "PRIVATECHATOUT", "MODPRIVATECHAT" -> ChatMessage.Type.PRIVATE;
+            case "FRIENDSCHAT", "FRIENDSCHATNOTIFICATION", "CLAN_CHAT", "CLAN_MESSAGE", "CLAN_GUEST_CHAT",
+                 "CLAN_GUEST_MESSAGE", "CLAN_GIM_CHAT", "CLAN_GIM_MESSAGE" -> ChatMessage.Type.CLAN;
+            case "TRADE", "TRADEREQ", "TRADE_SENT" -> ChatMessage.Type.TRADE;
+            default -> ChatMessage.Type.OTHER;
+        };
     }
 
     // ------------------------------------------------------------------ interface (live, via the client thread)
