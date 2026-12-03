@@ -12,10 +12,8 @@ import org.bbnors.core.geom.Rect;
 
 import java.awt.Rectangle;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -95,61 +93,136 @@ final class RuneLiteInterfaces {
     }
 
     // ------------------------------------------------------------------ trees
+    //
+    // Structure comes from the client itself, not from probing ids:
+    //   roots     the top-level interface: client.getWidgetRoots(); a sub-interface: the component
+    //             it is mounted on (component-table key) -> getNestedChildren()
+    //   statics   Widget.getStaticChildren() (RuneLite's own parent-id lookup)
+    //   dynamics  Widget.getChildren(): the SPARSE array, so a child's position is its real index
+    //             (getDynamicChildren() may be compacted). Dynamic widgets are leaves: they share
+    //             their parent's id, so asking them for static children returns the parent's.
+    // Probing child ids is only a fallback for finding roots, and is reported as such.
+
+    /** Where a tree's roots came from (for diagnostics). */
+    record Roots(List<Widget> widgets, String source) { }
 
     /** Every component of {@code group}, or null if it is not loaded. Client thread. */
     static InterfaceTree tree(Client client, int group, int tick) {
-        List<Widget> statics = new ArrayList<>();
+        Roots roots = roots(client, group);
+        if (roots.widgets().isEmpty()) return null;
+        Set<Integer> seen = new HashSet<>();
+        List<WidgetNode> rootNodes = new ArrayList<>();
+        for (Widget r : roots.widgets()) rootNodes.add(node(r, -1, r.getParentId(), seen, 0));
+        return new InterfaceTree(group, tick, rootNodes);
+    }
+
+    /** One static component and its descendants, or null if it does not exist. Client thread. */
+    static WidgetNode component(Client client, int packedId) {
+        Widget w = client.getWidget(packedId);
+        if (w == null) return null;
+        return node(w, -1, w.getParentId(), new HashSet<>(), 0);
+    }
+
+    /** Roots of {@code group}: exact when the client says where it is mounted, else probed. Client thread. */
+    static Roots roots(Client client, int group) {
+        if (client.getTopLevelInterfaceId() == group) {
+            List<Widget> r = inGroup(client.getWidgetRoots(), group);
+            if (!r.isEmpty()) return new Roots(r, "top-level roots");
+        }
+        HashTable<net.runelite.api.WidgetNode> table = client.getComponentTable();
+        if (table != null) {
+            for (net.runelite.api.WidgetNode n : table) {
+                if (n.getId() != group) continue;
+                int mountId = (int) n.getHash();
+                Widget mount = client.getWidget(mountId);
+                if (mount == null) continue;
+                List<Widget> r = inGroup(mount.getNestedChildren(), group);
+                if (!r.isEmpty()) {
+                    return new Roots(r, "mounted on " + (mountId >>> 16) + ":" + (mountId & 0xffff));
+                }
+            }
+        }
+        return new Roots(probeRoots(client, group), "probed (fallback)");
+    }
+
+    /** Fallback: statics found by probing child ids (gaps tolerated); roots are those whose parent is outside the group. */
+    private static List<Widget> probeRoots(Client client, int group) {
+        List<Widget> roots = new ArrayList<>();
         int misses = 0;
         for (int child = 0; child < MAX_CHILDREN && misses < 16; child++) {
             Widget w = client.getWidget(group, child);
             if (w == null) {
-                misses++;   // tolerate gaps; 16 in a row means the end of the group
+                misses++;
                 continue;
             }
             misses = 0;
-            statics.add(w);
-        }
-        if (statics.isEmpty()) return null;
-        Map<Integer, List<Widget>> kids = new HashMap<>();
-        List<Widget> roots = new ArrayList<>();
-        for (Widget w : statics) {
             int parent = w.getParentId();
-            if (parent != -1 && (parent >>> 16) == group) {
-                kids.computeIfAbsent(parent, k -> new ArrayList<>()).add(w);
-            } else {
-                roots.add(w);
-            }
+            if (parent == -1 || (parent >>> 16) != group) roots.add(w);
         }
-        List<WidgetNode> rootNodes = new ArrayList<>();
-        for (Widget r : roots) rootNodes.add(node(r, -1, r.getParentId(), kids, 0));
-        return new InterfaceTree(group, tick, rootNodes);
-    }
-
-    /** One component and its descendants, or null if it does not exist. Client thread. */
-    static WidgetNode component(Client client, int packedId) {
-        Widget w = client.getWidget(packedId);
-        if (w == null) return null;
-        return node(w, -1, w.getParentId(), null, 0);
+        return roots;
     }
 
     /**
-     * @param kids static children by parent id (a whole-group read), or null to ask the widget
-     *             for its static children (a single-component read)
+     * One line per group for the adapter diagnostic: where the roots came from, how many static and
+     * dynamic components the exact read found, and how many statics id-probing would have found.
+     * A mismatch means the client's structure differs from what the API assumes: report it.
+     * Client thread.
      */
-    private static WidgetNode node(Widget w, int index, int parentId, Map<Integer, List<Widget>> kids, int depth) {
+    static String report(Client client, Set<Integer> groups, int tick) {
+        StringBuilder sb = new StringBuilder();
+        for (int g : new java.util.TreeSet<>(groups)) {
+            Roots r = roots(client, g);
+            InterfaceTree t = r.widgets().isEmpty() ? null : tree(client, g, tick);
+            long statics = t == null ? 0 : t.all().stream().filter(n -> !n.dynamic()).count();
+            long dynamics = t == null ? 0 : t.all().size() - statics;
+            int probed = probeStaticCount(client, g);
+            sb.append(String.format("  group %-4d %-22s statics=%-4d dynamics=%-4d probe=%-4d %s%n", g, r.source(), statics, dynamics,
+                    probed, probed == statics ? "OK" : "MISMATCH (send this line)"));
+        }
+        return sb.toString();
+    }
+
+    private static int probeStaticCount(Client client, int group) {
+        int n = 0, misses = 0;
+        for (int child = 0; child < MAX_CHILDREN && misses < 16; child++) {
+            if (client.getWidget(group, child) == null) {
+                misses++;
+            } else {
+                misses = 0;
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static List<Widget> inGroup(Widget[] ws, int group) {
+        List<Widget> out = new ArrayList<>();
+        if (ws == null) return out;
+        for (Widget w : ws) {
+            if (w != null && (w.getId() >>> 16) == group) out.add(w);
+        }
+        return out;
+    }
+
+    /**
+     * @param index dynamic child index, or -1 for a static component
+     * @param seen  static ids already built in this read (guards against cycles / double visits)
+     */
+    private static WidgetNode node(Widget w, int index, int parentId, Set<Integer> seen, int depth) {
         List<WidgetNode> children = new ArrayList<>();
-        if (depth < 64) {
-            List<Widget> stat = kids != null ? kids.getOrDefault(w.getId(), List.of()) : array(w.getStaticChildren());
-            for (Widget c : stat) children.add(node(c, -1, w.getId(), kids, depth + 1));
-            Widget[] dyn = w.getDynamicChildren();
+        boolean isStatic = index < 0;
+        if (isStatic && seen.add(w.getId()) && depth < 64) {
+            for (Widget c : array(w.getStaticChildren())) {
+                children.add(node(c, -1, w.getId(), seen, depth + 1));
+            }
+            Widget[] dyn = w.getChildren();   // sparse: position == child index
             if (dyn != null) {
                 for (int i = 0; i < dyn.length; i++) {
-                    if (dyn[i] != null) children.add(node(dyn[i], i, w.getId(), null, depth + 1));
+                    if (dyn[i] != null) children.add(node(dyn[i], i, w.getId(), seen, depth + 1));
                 }
             }
         }
         List<String> actions = actions(w.getActions());
-        boolean clickable = !actions.isEmpty() || w.getOnOpListener() != null || (w.getClickMask() & CLICK_BITS) != 0;
         return WidgetNode.builder(w.getId())
                 .index(index)
                 .parentId(parentId)
@@ -162,9 +235,18 @@ final class RuneLiteInterfaces {
                 .bounds(rect(w.getBounds()))
                 .hidden(w.isSelfHidden())
                 .hiddenByParent(w.isHidden() && !w.isSelfHidden())
-                .clickable(clickable)
+                .clickable(clickable(actions, w))
                 .children(children)
                 .build();
+    }
+
+    /**
+     * Whether the client acts on a click here: listed actions, an if3 op listener, or a click-mask
+     * bit 0..10 ("continue" pause button and transmitted ops 1..10). Drag and use-target bits do not
+     * count. Heuristic: verify unfamiliar interfaces with the diagnostic dump.
+     */
+    static boolean clickable(List<String> actions, Widget w) {
+        return !actions.isEmpty() || w.getOnOpListener() != null || (w.getClickMask() & CLICK_BITS) != 0;
     }
 
     private static List<Widget> array(Widget[] a) {

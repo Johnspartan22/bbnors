@@ -19,6 +19,15 @@ import java.util.regex.Pattern;
  */
 public final class Chat {
 
+    /**
+     * Lower-case fragments of game messages that mean "the game refused / nothing happened". Used by
+     * use-on, production and NPC services to fail fast with the game's own words as the reason.
+     */
+    public static final List<String> REFUSAL_HINTS = List.of(
+            "nothing interesting happens", "not enough", "don't have enough", "do not have enough",
+            "inventory space", "free inventory", "you need", "you can't", "you cannot", "can't afford",
+            "cannot afford", "not have the", "don't have any", "haven't got");
+
     private final GameState state;
 
     public Chat(GameState state) {

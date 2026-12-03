@@ -49,8 +49,11 @@ public final class Conditions {
         Waits.Result r = engine.waitUntil(c).timeout(timeout).poll(Duration.ofMillis(50)).await();
         long ms = r.elapsedNanos() / 1_000_000;
         if (r.satisfied()) return new WaitResult(true, ms, c.description(), "");
-        String why = r.interrupted() ? "interrupted while waiting for: " : "timed out after " + timeout.toMillis() + " ms waiting for: ";
-        return new WaitResult(false, ms, c.description(), why + c.description());
+        if (r.interrupted()) {
+            // The runner is stopping the script: stop here rather than report "not met" and carry on.
+            throw new java.util.concurrent.CancellationException("script stopped while waiting for: " + c.description());
+        }
+        return new WaitResult(false, ms, c.description(), "timed out after " + timeout.toMillis() + " ms waiting for: " + c.description());
     }
 
     /** Same as {@link #await(InteractionEngine, Condition, Duration)} on this script's engine. */
@@ -216,8 +219,17 @@ public final class Conditions {
     public Condition objectGone(GameObject obj) {
         int id = obj.id();
         Tile tile = obj.tile();
-        return Condition.of("'" + obj.name() + "' at " + tile + " gone/changed",
-                () -> state.client().objects().stream().noneMatch(o -> o.id() == id && tile.equals(o.tile())));
+        // Objects only change once per tick: scan the scene at most once per tick, not every poll.
+        int[] lastTick = {Integer.MIN_VALUE};
+        boolean[] last = {false};
+        return Condition.of("'" + obj.name() + "' at " + tile + " gone/changed", () -> {
+            int t = state.client().tick();
+            if (t != lastTick[0]) {
+                lastTick[0] = t;
+                last[0] = state.client().objects().stream().noneMatch(o -> o.id() == id && tile.equals(o.tile()));
+            }
+            return last[0];
+        });
     }
 
     /** The NPC (or any entity) no longer exists (despawned, died). */
@@ -254,9 +266,9 @@ public final class Conditions {
         return s != null ? s : PlayerStats.UNKNOWN;
     }
 
+    /** Straight from the client's current snapshot: no cache invalidation in polling loops. */
     private List<Item> inventory() {
-        state.invalidate();
-        return state.inventoryList();
+        return state.client().inventory();
     }
 
     private int count(String name) {

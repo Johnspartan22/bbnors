@@ -100,13 +100,7 @@ public final class Dialogue {
             return new State(Type.INPUT, "", text(KnownComponent.INPUT_PROMPT), List.of(), "");
         }
         if (isOpen(open, KnownInterface.DIALOGUE_OPTIONS)) {
-            List<String> opts = new ArrayList<>();
-            String title = "";
-            for (WidgetNode n : optionNodes()) {
-                if (n.index() == 0) title = n.plainText();
-                else opts.add(n.plainText());
-            }
-            return new State(Type.OPTIONS, "", "", opts, title);
+            return readOptions().state();
         }
         if (isOpen(open, KnownInterface.DIALOGUE_NPC)) {
             return new State(Type.NPC, text(KnownComponent.NPC_NAME), text(KnownComponent.NPC_TEXT), List.of(), "");
@@ -179,36 +173,37 @@ public final class Dialogue {
     /** Selects the option equal to {@code text} (case-insensitive), else the first one containing it. */
     public ActionResult select(String text) {
         return actions.runResult("dialogue", "Dialogue.select", "Select '" + text + "'", null, () -> {
-            State s = state();
-            if (s.type() != Type.OPTIONS) return ActionResult.notAttempted("no options showing (dialogue is " + s.type() + ")");
-            int i = findOption(s.options(), text);
-            if (i < 0) return ActionResult.notAttempted("no option '" + text + "' (options: " + s.options() + ")");
-            return doSelect(s, i + 1);
+            if (type() != Type.OPTIONS) return ActionResult.notAttempted("no options showing (dialogue is " + type() + ")");
+            Options o = readOptions();   // one read: the text matched is the row clicked
+            int i = findOption(o.state().options(), text);
+            if (i < 0) return ActionResult.notAttempted("no option '" + text + "' (options: " + o.state().options() + ")");
+            return doSelect(o, i);
         }, text);
     }
 
     /** Selects option number {@code number} (1 = first option, as shown in game). */
     public ActionResult select(int number) {
         return actions.runResult("dialogue", "Dialogue.select", "Select option " + number, null, () -> {
-            State s = state();
-            if (s.type() != Type.OPTIONS) return ActionResult.notAttempted("no options showing (dialogue is " + s.type() + ")");
-            if (number < 1 || number > s.options().size()) {
-                return ActionResult.notAttempted("option " + number + " out of range (" + s.options().size() + " options)");
+            if (type() != Type.OPTIONS) return ActionResult.notAttempted("no options showing (dialogue is " + type() + ")");
+            Options o = readOptions();
+            if (number < 1 || number > o.rows().size()) {
+                return ActionResult.notAttempted("option " + number + " out of range (" + o.rows().size() + " options)");
             }
-            return doSelect(s, number);
+            return doSelect(o, number - 1);
         }, number);
     }
 
-    private ActionResult doSelect(State before, int number) {
-        Condition advanced = advancedFrom(before);
-        String chosen = before.options().get(number - 1);
-        Optional<WidgetNode> node = optionNodes().stream().filter(n -> n.index() == number && n.visible()).findFirst();
-        if (node.isPresent()) {
-            ActionResult c = interfaces.doClick(node.get(), null);
+    /** @param i position in {@code o.rows()} (0 = first option shown) */
+    private ActionResult doSelect(Options o, int i) {
+        Condition advanced = advancedFrom(o.state());
+        String chosen = o.state().options().get(i);
+        WidgetNode row = o.rows().get(i);
+        if (row.visible()) {
+            ActionResult c = interfaces.doClick(row, null);
             if (!c.accepted()) return c;
         } else {
-            // Option rows not laid out: the number keys work for every option menu.
-            engine.keyboard().type(Integer.toString(number)).await();
+            // Row not laid out: number keys select the n-th option shown in every option menu.
+            engine.keyboard().type(Integer.toString(i + 1)).await();
         }
         WaitResult w = Conditions.await(engine, advanced, STEP_TIMEOUT);
         return w.met() ? ActionResult.verified("'" + chosen + "' -> " + describeNow())
@@ -230,6 +225,13 @@ public final class Dialogue {
             if (!shown.met()) return ActionResult.notAttempted("no input prompt: " + shown.reason());
             sleepMs(150 + rng.nextInt(250));        // read the prompt
             engine.keyboard().type(text).await();
+            // Do not submit what we cannot see: a dropped key would enter the wrong amount.
+            if (interfaces.component(KnownComponent.INPUT_TEXT) >= 0) {
+                boolean shows = Awaits.until(engine, () -> typedText().equals(text), Duration.ofMillis(1500));
+                if (!shows) {
+                    return ActionResult.notVerified("input shows '" + typedText() + "', expected '" + text + "': not submitted", "typed '" + text + "'");
+                }
+            }
             sleepMs(80 + rng.nextInt(150));
             engine.keyboard().tap(KeyEvent.VK_ENTER).await();
             WaitResult closed = Conditions.await(engine, Condition.of("input closed", () -> !isInputOpen()), STEP_TIMEOUT);
@@ -332,15 +334,33 @@ public final class Dialogue {
         return interfaces.get(c).filter(n -> !n.hidden()).map(WidgetNode::plainText).orElse("");
     }
 
-    /** Title (index 0) and option rows (index 1..n) with text. */
-    private List<WidgetNode> optionNodes() {
+    /** One read of the options list: its state and the exact rows behind each option text. */
+    private record Options(State state, List<WidgetNode> rows) { }
+
+    /** Title = dynamic child 0; options = the following dynamic children with text, in client order. */
+    private Options readOptions() {
         Optional<WidgetNode> list = interfaces.get(KnownComponent.OPTIONS_LIST);
-        if (list.isEmpty()) return List.of();
-        List<WidgetNode> out = new ArrayList<>();
-        for (WidgetNode n : list.get().children()) {
-            if (n.dynamic() && !n.plainText().isEmpty()) out.add(n);
+        String title = "";
+        List<String> texts = new ArrayList<>();
+        List<WidgetNode> rows = new ArrayList<>();
+        if (list.isPresent()) {
+            for (WidgetNode n : list.get().children()) {
+                if (!n.dynamic() || n.plainText().isEmpty()) continue;
+                if (n.index() == 0) {
+                    title = n.plainText();
+                } else {
+                    texts.add(n.plainText());
+                    rows.add(n);
+                }
+            }
         }
-        return out;
+        return new Options(new State(Type.OPTIONS, "", "", texts, title), rows);
+    }
+
+    /** What the input box shows, without the trailing caret. */
+    private String typedText() {
+        String t = interfaces.get(KnownComponent.INPUT_TEXT).map(WidgetNode::plainText).orElse("");
+        return t.endsWith("*") ? t.substring(0, t.length() - 1) : t;
     }
 
     private Optional<WidgetNode> continueButton(Type type) {
@@ -369,11 +389,6 @@ public final class Dialogue {
     }
 
     private void sleepMs(long ms) {
-        try {
-            engine.clock().sleepNanos(ms * 1_000_000L);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new java.util.concurrent.CancellationException("interrupted");
-        }
+        Awaits.sleep(engine, ms);
     }
 }

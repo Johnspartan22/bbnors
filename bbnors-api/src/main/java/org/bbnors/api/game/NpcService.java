@@ -36,10 +36,11 @@ import java.util.function.Supplier;
  */
 public final class NpcService {
 
-    /** Fragments of game messages that mean a service refused (checked case-insensitively). */
-    public static final List<String> FAILURE_MESSAGES = List.of(
-            "not enough", "don't have enough", "do not have enough", "inventory space", "free inventory",
-            "you need", "you can't", "you cannot", "can't afford", "cannot afford", "not have the");
+    /** Fragments of game messages that mean a service refused (same list as {@link Chat#REFUSAL_HINTS}). */
+    public static final List<String> FAILURE_MESSAGES = Chat.REFUSAL_HINTS;
+
+    /** Ticks a changed-but-incomplete inventory must stay unchanged before a flow is called partial. */
+    private static final int STABLE_TICKS = 3;
 
     private final GameState state;
     private final Inventory inventory;
@@ -90,9 +91,14 @@ public final class NpcService {
             messages = List.copyOf(messages);
         }
 
+        /** Failed, but the inventory did change: some of the transaction happened (e.g. 3 of 5 notes exchanged). */
+        public boolean partial() {
+            return !success && !delta.isEmpty();
+        }
+
         @Override
         public String toString() {
-            return (success ? "OK " : "FAILED: " + reason + " ") + delta;
+            return (success ? "OK " : (partial() ? "PARTIAL: " : "FAILED: ") + reason + " ") + delta;
         }
     }
 
@@ -154,11 +160,21 @@ public final class NpcService {
             return step(action + " " + npcName, () -> {
                 Optional<Npc> npc = state.npcs().name(npcName).action(action).nearest();
                 if (npc.isEmpty()) return ActionResult.notAttempted("no '" + npcName + "' with action '" + action + "' nearby");
-                java.util.Set<Integer> open = java.util.Set.copyOf(state.client().openInterfaces());
+                GameReaction before = GameReaction.capture(state);
                 if (!interactions.interact(npc.get(), action)) return ActionResult.rejected("'" + action + "' on " + npcName + " not accepted");
-                WaitResult w = Conditions.await(engine, Condition.of("an interface or dialogue opens",
-                        () -> dialogue.isOpen() || !open.containsAll(state.client().openInterfaces())), Duration.ofSeconds(8));
-                return w.met() ? ActionResult.verified(npcName + " responded") : ActionResult.notVerified(w.reason(), action + " clicked");
+                // The NPC answers with a dialogue or an interface (dialogues are interfaces too).
+                GameReaction.Observed[] seen = {null};
+                boolean ok = Awaits.until(engine, () -> {
+                    GameReaction.Observed o = before.now();
+                    if (o.refused() || o.kind() == GameReaction.Kind.INTERFACE) {
+                        seen[0] = o;
+                        return true;
+                    }
+                    return false;
+                }, Duration.ofSeconds(8));
+                if (ok && seen[0].refused()) return ActionResult.notVerified(seen[0].detail(), action + " clicked");
+                return ok ? ActionResult.verified(npcName + " responded: " + seen[0].detail())
+                        : ActionResult.notVerified("no dialogue or interface opened within 8000 ms", action + " clicked");
             });
         }
 
@@ -310,14 +326,28 @@ public final class NpcService {
             }
             List<Expectation> exp = expectations.isEmpty() ? List.of(new Expectation("inventory changes", d -> !d.isEmpty())) : expectations;
             String[] why = {null};
+            // Partial transactions (e.g. fewer notes exchanged than asked) end early once the
+            // inventory has changed and then stayed the same for STABLE_TICKS ticks.
+            String[] lastDelta = {""};
+            int[] stableSince = {state.client().tick()};
             WaitResult w = Conditions.await(engine, Condition.of("expected change " + exp.stream().map(Expectation::description).toList(), () -> {
                 Optional<ChatMessage> refusal = refusal(mark);
                 if (refusal.isPresent()) {
                     why[0] = "game: " + refusal.get().text();
                     return true;
                 }
-                InventoryDelta d = snapshot().diff(before);
-                return exp.stream().allMatch(e -> e.test().test(d));
+                InventoryDelta d = currentDelta(before);
+                if (exp.stream().allMatch(e -> e.test().test(d))) return true;
+                String sig = d.toString();
+                if (!sig.equals(lastDelta[0])) {
+                    lastDelta[0] = sig;
+                    stableSince[0] = state.client().tick();
+                } else if (!d.isEmpty() && state.client().tick() - stableSince[0] >= STABLE_TICKS) {
+                    List<String> missing = exp.stream().filter(e -> !e.test().test(d)).map(Expectation::description).toList();
+                    why[0] = "partial: expected " + missing + " but the inventory settled at " + d + " (no change for " + STABLE_TICKS + " ticks)";
+                    return true;
+                }
+                return false;
             }), timeout);
             InventoryDelta delta = snapshot().diff(before);
             if (why[0] != null) return new Result(false, why[0], delta, done, chat.since(mark));
@@ -326,6 +356,11 @@ public final class NpcService {
                 return new Result(false, "expected " + missing + " but saw " + delta + " (" + w.reason() + ")", delta, done, chat.since(mark));
             }
             return new Result(true, "", delta, done, chat.since(mark));
+        }
+
+        /** Delta against the client's live snapshot (no cache invalidation in the polling loop). */
+        private InventoryDelta currentDelta(InventorySnapshot before) {
+            return InventorySnapshot.of(state.client().inventory(), state.client().inventoryCapacity()).diff(before);
         }
 
         private Optional<ChatMessage> refusal(long mark) {

@@ -140,15 +140,15 @@ public final class Interfaces {
 
     /** Finds the first visible component in {@code group} whose label is {@code label} and clicks {@code action} on it. */
     public ActionResult click(int group, String label, String action) {
-        Optional<WidgetNode> n = query(group).label(label).visible().first();
-        if (n.isEmpty()) {
-            ActionResult r = ActionResult.notAttempted(isOpen(group)
-                    ? "no visible '" + label + "' in interface " + group + " (labels: " + query(group).visible().clickable().labels() + ")"
-                    : "interface " + group + " is not open");
-            actions().reason(r.reason());
-            return r;
-        }
-        return click(n.get(), action);
+        return actions().runResult("interface", "Interfaces.click", (action == null ? "Click" : action) + " '" + label + "' in " + group, null, () -> {
+            if (!isOpen(group)) return ActionResult.notAttempted("interface " + group + " is not open");
+            Optional<WidgetNode> n = query(group).label(label).visible().first();
+            if (n.isEmpty()) {
+                return ActionResult.notAttempted("no visible '" + label + "' in interface " + group
+                        + " (labels: " + query(group).visible().clickable().labels() + ")");
+            }
+            return doClick(n.get(), action);
+        }, group, label, action);
     }
 
     ActionResult doClick(WidgetNode node, String action) {

@@ -187,6 +187,35 @@ public final class SimulatedGame implements GameClient, InputBackend {
         experience[i] += amount;
         realLevel[i] = levelForXp(experience[i]);
         boostedLevel[i] += realLevel[i] - oldReal;  // a level-up raises the current level too
+        if (realLevel[i] > oldReal) levelUp(sk, realLevel[i]);
+    }
+
+    /**
+     * As in OSRS: a level-up shows the level-up box in the chatbox and interrupts the current
+     * skilling action (production stops, chopping stops). Clicking on or continuing clears it.
+     */
+    private void levelUp(Skill sk, int level) {
+        gameMessage("Congratulations, you've just advanced your " + sk.displayName() + " level. You are now level " + level + ".");
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_LEVEL_UP, 0).bounds(CHATBOX_RECT);
+        root.add(new SimWidget(GROUP_LEVEL_UP, LEVEL_UP_TEXT)
+                .text("Congratulations, you just advanced a " + sk.displayName() + " level.<br>Your " + sk.displayName() + " level is now " + level + ".")
+                .bounds(chat(100, 20, 320, 40)));
+        root.add(new SimWidget(GROUP_LEVEL_UP, LEVEL_UP_CONTINUE).text("<col=0000ff>Click here to continue</col>")
+                .bounds(chat(170, 100, 170, 16)).click("Continue", this::continueChat));
+        openGroups.put(GROUP_LEVEL_UP, root);
+        continueHandler = () -> { };
+        levelUpInterrupt = true;   // applied at the end of this tick, after the action that levelled
+    }
+
+    private boolean levelUpInterrupt;
+
+    private void applyLevelUpInterrupt() {
+        if (!levelUpInterrupt) return;
+        levelUpInterrupt = false;
+        makingRemaining = 0;
+        player.chopping = null;
+        player.animation = -1;
     }
 
     /** Records a game message in the chat history and forwards it to the message listener. */
@@ -239,6 +268,24 @@ public final class SimulatedGame implements GameClient, InputBackend {
         gameMessage(text);
     }
 
+    /** Injects any chat line, e.g. public chat from another player (tests: noise must not count as a reaction). */
+    public synchronized void addChatMessage(ChatMessage.Type type, String sender, String text) {
+        chat.addLast(new ChatMessage(++chatSeq, tick, type, sender, text));
+        while (chat.size() > CHAT_LIMIT) chat.removeFirst();
+    }
+
+    private int droppedKeys;
+
+    /** The next {@code n} typed characters are lost, like a missed keystroke (tests). */
+    public synchronized void dropKeystrokes(int n) {
+        droppedKeys = n;
+    }
+
+    /** Sets the local player's animation directly (tests: an animation already running before an action). */
+    public synchronized void setPlayerAnimation(int animation) {
+        player.animation = animation;
+    }
+
     // ------------------------------------------------------------------ tick
 
     /** Advances the world by one game tick. */
@@ -251,6 +298,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         }
         player.step();
         stepProduction();
+        applyLevelUpInterrupt();
         for (SimNpc n : npcs) {
             n.step();
         }
@@ -429,6 +477,10 @@ public final class SimulatedGame implements GameClient, InputBackend {
         char c = keyChar != java.awt.event.KeyEvent.CHAR_UNDEFINED ? keyChar
                 : (keyCode >= java.awt.event.KeyEvent.VK_0 && keyCode <= java.awt.event.KeyEvent.VK_9 ? (char) keyCode : 0);
         if (inputOpen) {
+            if (c >= '0' && c <= '9' && droppedKeys > 0) {
+                droppedKeys--;
+                return;
+            }
             if (c >= '0' && c <= '9' && inputText.length() < 10) inputText.append(c);
             else if (keyCode == java.awt.event.KeyEvent.VK_BACK_SPACE && inputText.length() > 0) inputText.setLength(inputText.length() - 1);
             else if (keyCode == java.awt.event.KeyEvent.VK_ENTER) submitInput();
@@ -744,6 +796,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
     public static final int GROUP_MAKE_X = 270;
     public static final int GROUP_SHOP = 300;
     public static final int GROUP_TANNING = 324;
+    public static final int GROUP_LEVEL_UP = 233;
+    private static final int LEVEL_UP_TEXT = 1, LEVEL_UP_CONTINUE = 2;
 
     public static final int COINS = 995;
     public static final int COWHIDE = 1739;
@@ -813,6 +867,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
             case DIALOGUE_NPC -> GROUP_NPC_CHAT;
             case DIALOGUE_PLAYER -> GROUP_PLAYER_CHAT;
             case DIALOGUE_OPTIONS -> GROUP_OPTIONS;
+            case LEVEL_UP -> GROUP_LEVEL_UP;
             case CHATBOX -> GROUP_CHATBOX;
             case MAKE_X -> GROUP_MAKE_X;
             case TANNING -> GROUP_TANNING;
@@ -833,6 +888,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
             case PLAYER_TEXT -> pack(GROUP_PLAYER_CHAT, CHAT_TEXT);
             case PLAYER_CONTINUE -> pack(GROUP_PLAYER_CHAT, CHAT_CONTINUE);
             case OPTIONS_LIST -> pack(GROUP_OPTIONS, OPTIONS_LIST);
+            case LEVEL_UP_TEXT -> pack(GROUP_LEVEL_UP, LEVEL_UP_TEXT);
+            case LEVEL_UP_CONTINUE -> pack(GROUP_LEVEL_UP, LEVEL_UP_CONTINUE);
             case INPUT_LAYER -> pack(GROUP_CHATBOX, MES_LAYER);
             case INPUT_PROMPT -> pack(GROUP_CHATBOX, MES_TEXT);
             case INPUT_TEXT -> pack(GROUP_CHATBOX, MES_INPUT);
@@ -941,6 +998,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         openGroups.remove(GROUP_PLAYER_CHAT);
         openGroups.remove(GROUP_OPTIONS);
         openGroups.remove(GROUP_MAKE_X);
+        openGroups.remove(GROUP_LEVEL_UP);
         continueHandler = null;
         optionHandlers = List.of();
     }

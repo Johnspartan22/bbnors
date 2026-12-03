@@ -40,7 +40,20 @@ public class ConditionsAndTimersTest {
         WaitResult r = ctx.waitFor(xp, Duration.ofSeconds(90));
         assertTrue(r.toString(), r.met());
         assertTrue(logs.getAsBoolean());
-        assertTrue(ctx.waitFor(gone.or(ctx.conditions().inventoryCount("Logs", n -> n >= 8, ">= 8")), Duration.ofMinutes(5)).met());
+
+        // Like a real script: keep chopping until the tree is gone or we have 8 logs. Level-ups
+        // (which interrupt chopping in OSRS, and in the simulator) are recovered by clicking again.
+        Condition done = gone.or(ctx.conditions().inventoryCount("Logs", n -> n >= 8, ">= 8"));
+        for (int attempt = 0; attempt < 30 && !done.getAsBoolean(); attempt++) {
+            ctx.waitFor(done.or(ctx.conditions().idleFor(2)), Duration.ofSeconds(60));
+            if (!done.getAsBoolean() && ctx.conditions().idle().getAsBoolean()) {
+                if (ctx.dialogue().type() == org.bbnors.api.game.Dialogue.Type.LEVEL_UP) ctx.dialogue().continueDialogue();
+                ctx.objects().id(tree.id()).within(2).nearest().ifPresent(t -> ctx.interact(t, "Chop down"));
+            }
+        }
+        assertTrue("tree gone or 8 logs", done.getAsBoolean());
+        assertTrue(ctx.stats().base(Skill.WOODCUTTING) >= 2);   // at least one level-up happened on the way
+        assertTrue(ctx.chat().messages().stream().anyMatch(m -> m.contains("advanced your Woodcutting level")));
         assertTrue(ctx.waitFor(ctx.conditions().idleFor(3), Duration.ofMinutes(5)).met());
         assertTrue(ctx.conditions().idle().getAsBoolean());
     }

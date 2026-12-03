@@ -101,12 +101,15 @@ public record WidgetNode(int id, int index, int parentId, int type, String text,
 
     @Override
     public String toString() {
-        StringBuilder sb = new StringBuilder("WidgetNode[").append(address()).append(" type=").append(type);
+        StringBuilder sb = new StringBuilder("WidgetNode[").append(address())
+                .append(" id=0x").append(String.format("%08x", id)).append(" type=").append(type);
         if (!plainText().isEmpty()) sb.append(" text='").append(plainText()).append('\'');
         if (!plainName().isEmpty()) sb.append(" name='").append(plainName()).append('\'');
         if (!actions.isEmpty()) sb.append(" actions=").append(actions);
         if (itemId >= 0) sb.append(" item=").append(itemId).append('x').append(itemQuantity);
-        if (hidden) sb.append(" hidden");
+        if (selfHidden) sb.append(" hidden");
+        else if (hidden) sb.append(" hidden(by parent)");
+        if (bounds == null) sb.append(" no-bounds");
         if (clickable) sb.append(" clickable");
         if (!children.isEmpty()) sb.append(" children=").append(children.size());
         return sb.append(']').toString();

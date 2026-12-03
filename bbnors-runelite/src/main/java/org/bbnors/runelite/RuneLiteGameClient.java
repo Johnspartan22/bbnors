@@ -532,6 +532,12 @@ public final class RuneLiteGameClient implements GameClient {
         return bridge.call(() -> Optional.ofNullable(RuneLiteInterfaces.component(client, packedId)), Optional.empty());
     }
 
+    /** Per-group structure report for the diagnostic (see {@link RuneLiteInterfaces#report}). */
+    public String interfaceReport() {
+        Set<Integer> groups = openGroups;
+        return bridge.call(() -> RuneLiteInterfaces.report(client, groups, client.getTickCount()), "unavailable (client thread busy)\n");
+    }
+
     @Override
     public int knownGroup(KnownInterface kind) {
         return RuneLiteInterfaces.group(kind);
@@ -584,7 +590,10 @@ public final class RuneLiteGameClient implements GameClient {
     static ChatMessage.Type chatType(ChatMessageType t) {
         if (t == null) return ChatMessage.Type.OTHER;
         return switch (t.name()) {
-            case "GAMEMESSAGE", "ENGINE", "SPAM", "MESBOX", "WELCOME", "BROADCAST",
+            // Responses to the player's own actions only. World/clan broadcasts and the login
+            // welcome are not reactions to anything the script did, so they are OTHER: otherwise a
+            // broadcast could make a failed action look "verified", or read as a refusal.
+            case "GAMEMESSAGE", "ENGINE", "SPAM", "MESBOX",
                  "ITEM_EXAMINE", "NPC_EXAMINE", "OBJECT_EXAMINE" -> ChatMessage.Type.GAME;
             case "PUBLICCHAT", "MODCHAT", "AUTOTYPER", "MODAUTOTYPER" -> ChatMessage.Type.PUBLIC;
             case "PRIVATECHAT", "PRIVATECHATOUT", "MODPRIVATECHAT" -> ChatMessage.Type.PRIVATE;

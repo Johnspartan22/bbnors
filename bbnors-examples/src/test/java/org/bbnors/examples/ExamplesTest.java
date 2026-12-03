@@ -63,4 +63,15 @@ public class ExamplesTest {
         assertTrue(sim.context().chat().lastGame().orElseThrow().contains("woodcutter's axe"));   // examine text arrived
         assertTrue(sim.context().inventory().selected().isEmpty());                              // deselected again
     }
+
+    @Test
+    public void interfaceProbeIsReadOnlyAndRunsCleanly() {
+        Simulation sim = Simulation.create(12);
+        sim.game().openTanning();
+        ScriptRunner r = sim.runner(new InterfaceProbe());
+        r.runInline(3);
+        assertEquals(0, r.errors());
+        assertEquals(0, sim.game().misclicks());
+        assertTrue(sim.context().interfaces().isOpen(org.bbnors.api.model.KnownInterface.TANNING));   // it never clicked
+    }
 }

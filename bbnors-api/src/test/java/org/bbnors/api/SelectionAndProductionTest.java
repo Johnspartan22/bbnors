@@ -80,8 +80,11 @@ public class SelectionAndProductionTest {
 
         GameObject booth = ctx.objects().name("Bank booth").nearest().orElseThrow();
         ActionResult r = ctx.inventory().useOnObject("Logs", booth);
-        assertTrue(r.toString(), r.verified());
-        assertTrue(r.detail(), r.detail().contains("Nothing interesting happens"));
+        // Phase 3: the game reacted, but with a refusal: that is not a successful use.
+        assertTrue(r.toString(), r.accepted());
+        assertFalse(r.toString(), r.verified());
+        assertEquals("game: Nothing interesting happens.", r.reason());
+        assertFalse(ctx.inventory().hasSelection());
     }
 
     @Test
@@ -138,7 +141,7 @@ public class SelectionAndProductionTest {
         ctx.production().waitOpen(Duration.ofSeconds(2));
         ActionResult r = ctx.production().makeAndWait("Arrow shafts", Production.ALL, "Arrow shaft", Duration.ofSeconds(30));
         assertTrue(r.toString(), r.verified());
-        assertEquals("45 'Arrow shaft' produced", r.detail());
+        assertEquals("COMPLETED: 45 produced (3 of all actions, 15 per action)", r.detail());
         assertEquals(0, ctx.inventory().count("Logs"));
         assertTrue(ctx.chat().lastGame().orElseThrow().contains("run out of logs"));
     }

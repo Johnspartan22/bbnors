@@ -105,6 +105,16 @@ public final class AdapterDiagnostic {
             java.util.Optional<org.bbnors.api.model.WidgetNode> input = gc.component(
                     gc.knownComponent(org.bbnors.api.model.KnownComponent.INPUT_LAYER));
             sb.append("  input layer = ").append(input.map(Object::toString).orElse("missing")).append('\n');
+            if (gc instanceof RuneLiteGameClient rl) {
+                sb.append("  interface structure (exact read vs id probing):\n").append(rl.interfaceReport());
+            }
+            org.bbnors.api.model.InterfaceTree optionsTree = null;
+            for (int g : open) {
+                if (g == gc.knownGroup(org.bbnors.api.model.KnownInterface.DIALOGUE_OPTIONS)) {
+                    optionsTree = gc.interfaceTree(g).orElse(null);
+                }
+            }
+            if (optionsTree != null) sb.append("  options menu open:\n").append(optionsTree.dump());
             sb.append("  selectionActive() = ").append(gc.selectionActive())
               .append(", selectedItem() = ").append(gc.selectedItem().map(Object::toString).orElse("none")).append('\n');
         } catch (Exception e) {

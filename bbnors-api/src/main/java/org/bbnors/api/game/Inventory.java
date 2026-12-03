@@ -7,7 +7,6 @@ import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.Item;
 import org.bbnors.api.model.Npc;
-import org.bbnors.api.model.Player;
 import org.bbnors.core.geom.Rect;
 import org.bbnors.engine.InteractionEngine;
 
@@ -16,7 +15,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -321,8 +319,14 @@ public final class Inventory {
     //
     // These return an ActionResult: attempted / accepted (the client took the click) / verified
     // (a state change was observed). The older boolean methods above are unchanged.
+    // Phase 3: reactions are judged by GameReaction (game messages only, refusals fail, an animation
+    // must start, walking extends the wait only up to a cap); slots are re-checked right before each
+    // click; a stop request cancels instead of continuing; a leftover selection is cleared.
 
     private static final Duration REACTION_TIMEOUT = Duration.ofSeconds(3);
+    /** Longest a use-on waits while the player walks to its target. */
+    private static final Duration WALK_CAP = Duration.ofSeconds(20);
+    private static final Duration SELECT_TIMEOUT = Duration.ofMillis(1200);
 
     /** The item currently selected with "Use", read live (empty if none, or a spell is selected). */
     public Optional<Item> selected() {
@@ -361,14 +365,17 @@ public final class Inventory {
     private ActionResult doSelect(Item item) {
         if (item == null) return ActionResult.notAttempted("item is null");
         Optional<Item> cur = selected();
-        if (cur.isPresent() && cur.get().slot() == item.slot()) return ActionResult.verified(item.name() + " already selected");
+        if (cur.isPresent() && cur.get().slot() == item.slot() && cur.get().id() == item.id()) {
+            return ActionResult.verified(item.name() + " already selected");
+        }
         if (hasSelection()) {
             ActionResult d = doDeselect();
             if (!d.verified()) return ActionResult.notAttempted("could not clear the current selection: " + d.reason());
         }
-        if (!interactItem(item, "Use")) return ActionResult.rejected("'Use' not accepted on " + item.name() + " (slot " + item.slot() + ")");
-        boolean ok = engine.waitUntil(() -> selected().map(i -> i.slot() == item.slot()).orElse(false))
-                .timeout(Duration.ofMillis(1200)).poll(Duration.ofMillis(30)).test();
+        Optional<Item> live = stillInSlot(item);
+        if (live.isEmpty()) return ActionResult.notAttempted(item.name() + " is no longer in slot " + item.slot() + " (inventory changed)");
+        if (!interactItem(live.get(), "Use")) return ActionResult.rejected("'Use' not accepted on " + item.name() + " (slot " + item.slot() + ")");
+        boolean ok = Awaits.until(engine, () -> selected().map(i -> i.slot() == item.slot()).orElse(false), SELECT_TIMEOUT, Duration.ofMillis(30));
         return ok ? ActionResult.verified(item.name() + " selected (slot " + item.slot() + ")")
                 : ActionResult.notVerified("client does not show " + item.name() + " as selected", "clicked Use");
     }
@@ -386,14 +393,15 @@ public final class Inventory {
         if (slot == null) return ActionResult.notAttempted("selected item's slot is not visible (inventory tab closed?)");
         Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
         interactions.leftClick(() -> aim);
-        boolean ok = engine.waitUntil(() -> !hasSelection()).timeout(Duration.ofMillis(1200)).poll(Duration.ofMillis(30)).test();
+        boolean ok = Awaits.until(engine, () -> !hasSelection(), SELECT_TIMEOUT, Duration.ofMillis(30));
         return ok ? ActionResult.verified("selection cleared") : ActionResult.notVerified("still selected after clicking it", "clicked selected item");
     }
 
     /**
      * Uses {@code item} on another inventory item (tinderbox on logs, needle on leather...).
-     * VERIFIED when the game reacts: inventory change, an interface or dialogue opening, a game
-     * message, or the player starting to animate. The detail says which.
+     * VERIFIED when the game reacts (inventory change, an interface or dialogue opening, a game
+     * message, or an animation starting); NOT_VERIFIED when it refuses ("Nothing interesting
+     * happens.", "You need...") or does nothing. The detail says what was observed.
      */
     public ActionResult useOnItem(String item, String target) {
         return actions().runResult("inventory", "Inventory.useOnItem", "Use " + item + " -> " + target, null,
@@ -416,25 +424,28 @@ public final class Inventory {
         if (src.isEmpty()) return ActionResult.notAttempted("no '" + srcName + "' in inventory");
         Optional<Item> dst = dstFor.apply(src.get());
         if (dst.isEmpty()) return ActionResult.notAttempted("no '" + dstName + "' in inventory to use it on");
-        Reaction before = new Reaction();
         ActionResult sel = doSelect(src.get());
         if (!sel.verified()) return sel.attempted() ? ActionResult.rejected("select failed: " + sel.reason()) : sel;
-        Rect slot = state.client().layout().inventorySlot(dst.get().slot());
-        if (slot == null) return ActionResult.notAttempted("inventory slot " + dst.get().slot() + " not visible");
+        Optional<Item> target = stillInSlot(dst.get());
+        if (target.isEmpty()) return finish(ActionResult.notAttempted(dstName + " is no longer in slot " + dst.get().slot()));
+        Rect slot = state.client().layout().inventorySlot(target.get().slot());
+        if (slot == null) return finish(ActionResult.notAttempted("inventory slot " + target.get().slot() + " not visible"));
         Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
+        GameReaction before = GameReaction.capture(state);
         // While an item is selected the menu entry is "Use" with target "Tinderbox -> Logs".
-        boolean ok = interactions.click(() -> aim, "Use", src.get().name() + " -> " + dst.get().name());
+        boolean ok = interactions.click(() -> aim, "Use", src.get().name() + " -> " + target.get().name());
         state.invalidate();
-        if (!ok) return ActionResult.rejected("'Use " + src.get().name() + " -> " + dst.get().name() + "' not accepted");
-        return before.await("used " + src.get().name() + " on " + dst.get().name());
+        if (!ok) return finish(ActionResult.rejected("'Use " + src.get().name() + " -> " + target.get().name() + "' not accepted"));
+        return finish(judge(before.await(engine, REACTION_TIMEOUT, REACTION_TIMEOUT), REACTION_TIMEOUT,
+                "used " + src.get().name() + " on " + target.get().name()));
     }
 
-    /** Uses {@code item} on a world object (ore on a furnace, logs on a fire...). VERIFIED when the game reacts. */
+    /** Uses {@code item} on a world object (ore on a furnace, logs on a fire...). Verified as for {@link #useOnItem(String, String)}. */
     public ActionResult useOnObject(String item, GameObject target) {
         return useOnEntity(item, false, target, "Inventory.useOnObject");
     }
 
-    /** Uses {@code item} on an NPC. VERIFIED when the game reacts (often a dialogue opens). */
+    /** Uses {@code item} on an NPC. Verified as for {@link #useOnItem(String, String)} (often a dialogue opens). */
     public ActionResult useOnNpc(String item, Npc target) {
         return useOnEntity(item, false, target, "Inventory.useOnNpc");
     }
@@ -463,16 +474,16 @@ public final class Inventory {
         if (!cur.valid()) return ActionResult.notAttempted("target no longer exists");
         Rect b = cur.screenBounds();
         if (b == null) return ActionResult.notAttempted("'" + cur.name() + "' is not on screen");
-        Reaction before = new Reaction();
         ActionResult sel = doSelect(src.get());
         if (!sel.verified()) return sel.attempted() ? ActionResult.rejected("select failed: " + sel.reason()) : sel;
+        GameReaction before = GameReaction.capture(state);
         boolean ok = interactions.click(() -> {
             Rect r = state.client().refresh(target).screenBounds();
             return r != null ? r : b;
         }, "Use", src.get().name() + " -> " + cur.name());
         state.invalidate();
-        if (!ok) return ActionResult.rejected("'Use " + src.get().name() + " -> " + cur.name() + "' not accepted");
-        return before.await("used " + src.get().name() + " on " + cur.name());
+        if (!ok) return finish(ActionResult.rejected("'Use " + src.get().name() + " -> " + cur.name() + "' not accepted"));
+        return finish(judge(before.await(engine, REACTION_TIMEOUT, WALK_CAP), WALK_CAP, "used " + src.get().name() + " on " + cur.name()));
     }
 
     /** Examines the first {@code name} stack. VERIFIED with the examine text as detail. */
@@ -493,10 +504,10 @@ public final class Inventory {
     }
 
     private ActionResult doExamine(Item item) {
-        long mark = lastChatSeq();
+        long mark = GameReaction.lastSeq(state.client().chatMessages());
         if (!interactItem(item, "Examine")) return ActionResult.rejected("'Examine' not accepted on " + item.name());
         String[] text = {null};
-        boolean ok = engine.waitUntil(() -> {
+        boolean ok = Awaits.until(engine, () -> {
             for (ChatMessage m : state.client().chatMessages()) {
                 if (m.seq() > mark && m.type() == ChatMessage.Type.GAME) {
                     text[0] = m.text();
@@ -504,63 +515,38 @@ public final class Inventory {
                 }
             }
             return false;
-        }).timeout(REACTION_TIMEOUT).poll(Duration.ofMillis(50)).test();
+        }, REACTION_TIMEOUT);
         return ok ? ActionResult.verified(text[0]) : ActionResult.notVerified("no examine message within " + REACTION_TIMEOUT.toMillis() + " ms", "clicked Examine");
     }
 
-    // ---------------------------------------------------------------- reaction detection
+    // ---------------------------------------------------------------- helpers
 
-    private long lastChatSeq() {
-        List<ChatMessage> m = state.client().chatMessages();
-        return m.isEmpty() ? 0 : m.get(m.size() - 1).seq();
+    /** The item in {@code item}'s slot right now, if it is still the same item (snapshots go stale). */
+    private Optional<Item> stillInSlot(Item item) {
+        for (Item i : state.client().inventory()) {
+            if (i.slot() == item.slot() && i.id() == item.id()) return Optional.of(i);
+        }
+        return Optional.empty();
+    }
+
+    private static ActionResult judge(GameReaction.Waited w, Duration walkCap, String what) {
+        GameReaction.Observed o = w.observed();
+        if (o.refused()) return ActionResult.notVerified(o.detail(), what);
+        if (o.reacted()) return ActionResult.verified(what + " -> " + o.detail());
+        return ActionResult.notVerified(w.noReactionReason(REACTION_TIMEOUT, walkCap), what);
+    }
+
+    /** A use click normally consumes the selection; if one is still active, clear it so the next click is not a "use". */
+    private ActionResult finish(ActionResult r) {
+        if (hasSelection() && selected().isPresent()) {
+            ActionResult d = doDeselect();
+            String note = d.verified() ? " (leftover selection cleared)" : " (leftover selection could NOT be cleared: " + d.reason() + ")";
+            return new ActionResult(r.status(), r.reason(), r.detail() + note);
+        }
+        return r;
     }
 
     private static String name(Item i) {
         return i == null ? "<null>" : i.name();
-    }
-
-    /**
-     * What the game looked like before a use-click; {@link #await} waits for any visible reaction.
-     * Walking towards a target counts only once the walk is followed by something else, so a
-     * long walk is not mistaken for the use having worked.
-     */
-    private final class Reaction {
-        private final List<Item> items = items();
-        private final Set<Integer> open = Set.copyOf(state.client().openInterfaces());
-        private final long chat = lastChatSeq();
-
-        ActionResult await(String what) {
-            String[] seen = {null};
-            boolean ok = engine.waitUntil(() -> {
-                state.invalidate();
-                if (!items().equals(items)) seen[0] = "inventory changed";
-                else if (!newGroups().isEmpty()) seen[0] = "interface opened " + newGroups();   // closing one (e.g. by walking) is not a reaction
-                else if (lastChatSeq() > chat) seen[0] = "game message: " + lastGameText();
-                else if (animating()) seen[0] = "player animating";
-                return seen[0] != null;
-            }).timeout(REACTION_TIMEOUT).poll(Duration.ofMillis(50)).resetWhile(this::moving).test();
-            return ok ? ActionResult.verified(what + " -> " + seen[0])
-                    : ActionResult.notVerified("no reaction (inventory, interface, message or animation) within "
-                            + REACTION_TIMEOUT.toMillis() + " ms", what);
-        }
-
-        private List<Integer> newGroups() {
-            return state.client().openInterfaces().stream().filter(g -> !open.contains(g)).sorted().toList();
-        }
-
-        private String lastGameText() {
-            List<ChatMessage> m = state.client().chatMessages();
-            return m.isEmpty() ? "" : m.get(m.size() - 1).text();
-        }
-
-        private boolean animating() {
-            Player p = state.localPlayer();
-            return p != null && p.animation() != -1;
-        }
-
-        private boolean moving() {
-            Player p = state.localPlayer();
-            return p != null && p.moving();
-        }
     }
 }
