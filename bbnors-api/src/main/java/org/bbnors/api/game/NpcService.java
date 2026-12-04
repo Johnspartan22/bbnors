@@ -178,7 +178,9 @@ public final class NpcService {
                 refusal[0] = o;
                 return true;
             }
-            List<Integer> opened = o.kind() == GameReaction.Kind.INTERFACE ? before.newGroups() : List.of();
+            // Always look at the interfaces: now() ranks an inventory change above an interface, so
+            // asking only when it reports INTERFACE let any inventory change hide the answer (Phase 4.2).
+            List<Integer> opened = before.newGroups();
             int levelUp = state.client().knownGroup(KnownInterface.LEVEL_UP);
             for (int g : opened) {
                 if (g == levelUp) continue;

@@ -8,7 +8,8 @@ graph and design decisions.
 Requirements: JDK 21. Everything else comes through the Gradle wrapper.
 
 ```bash
-./gradlew build                     # compile with -Werror, run all tests
+./gradlew build                     # compile with -Werror, run all tests (currently fails on one known motion test)
+./gradlew build -PskipKnownMotionFailure   # same, excluding only MotionTest.betaTimingPeaksEarlierThanMinimumJerk
 ./gradlew :bbnors-motion:test       # one module
 ./gradlew :bbnors-lab:run           # interactive lab (needs a display)
 ./gradlew :bbnors-examples:run --args="list"

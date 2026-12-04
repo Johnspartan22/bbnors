@@ -1,9 +1,14 @@
 # Component status
 
-> Updated 2026-12-04 (Phase 4.1, uncommitted on top of `a734f52`). **Nothing in the interaction
-> API is verified against the live client yet**: every row below that mentions the official
-> client is backed by simulator tests and RuneLite-API unit tests only. A row moves only when
-> live-client evidence (the checklist in TESTING.md) has been recorded.
+> Updated 2026-12-04. Phases 2a–4.1 are committed (Phase 4 + 4.1 in
+> `a35f9995f7e070b95bee809118528cfc5d14a9ff`); Phase 4.2 is the commit after it. **Nothing in the
+> interaction API is verified against the live client**: every row below that mentions the
+> official client is backed by automated simulator tests and RuneLite-API / mock unit tests only.
+> A row moves only when live-client evidence (the checklist in TESTING.md) has been recorded.
+>
+> Evidence tiers used below: **committed** (in `main`), **simulator** (JUnit against
+> `SimulatedGame`), **API/mock** (JUnit against RuneLite API classes and proxy-mocked clients, no
+> game running), **live** (recorded in a running RuneLite client: none yet).
 
 **Production-ready** means: complete for its documented contract, covered by automated tests
 including edge cases, documented, exercised in integration scenarios, no known defects.
@@ -60,8 +65,9 @@ After Phase 4.1. Fixed items are listed in TESTING.md under the regression table
 
 | Risk | Effect | Mitigation today |
 |---|---|---|
-| The stale-evidence rule assumes the server never answers on the click's own tick | if the live client ever shows an answer on that tick, a real answer is ignored (false NOT_VERIFIED) | true in OSRS as far as we know, and the simulator now behaves that way; **live check V1** |
-| A late answer to an *earlier* action, landing on a later tick and involving the *same* items | can still count as this action's proof | subject filter rules out other items; nothing rules out the same items |
+| The stale-evidence rule assumes the server never answers on the click's own tick | if the live client ever shows an answer on that tick, a real answer is ignored (false NOT_VERIFIED) | only inventory / animation are folded, only from a coherent read still on the click's tick (Phase 4.2); interfaces are never folded; **live check V1** |
+| Chat is judged by its own tick stamp | if the live client stamps the next tick's message with the old tick (event before the tick number moves), that message is ignored | messages are never proof, so this can only turn ACCEPTED into NOT_VERIFIED, never lose a VERIFIED; **live check V1** |
+| A late answer to an *earlier* action, landing on a later tick and involving the *same* items or slots | **still counts as this action's proof** (not solved) | subject filter rules out other items; nothing rules out the same items: avoid issuing a new use-on on the same items until the previous one is resolved |
 | Refusal detection is text-based (`Chat.REFUSAL_HINTS`) and not subject-scoped | an unrelated "You need..." during a use-on reads as a refusal (NOT_VERIFIED); a refusal without a known phrase is missed | production ignores refusal-like messages after the first item while production continues |
 | Subject words match regular plurals only | "knives" does not match "Knife"; a success message naming neither item is ACCEPTED, not VERIFIED | inventory / interface proof does not depend on wording |
 | `NpcService.interact` without an expectation (actions other than Talk-to / Bank) | an interface is only evidence: ACCEPTED, never VERIFIED | pass `NpcService.Expect`; flows also check their inventory expectations |

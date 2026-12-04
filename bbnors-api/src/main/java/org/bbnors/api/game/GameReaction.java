@@ -45,9 +45,11 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p><b>Stale evidence.</b> The server answers a click on a later game tick, never the tick it
- * was made in. After {@link #markClick()} (called right before the mouse press), anything first
- * seen while the client is still on that tick is folded into the baseline instead of counted,
- * and chat stamped with that tick or earlier is ignored. A late answer to an <i>earlier</i>
+ * was made in. After {@link #markClick()} (called right before the mouse press), a change to the
+ * snapshot-published state (inventory, animation) seen in a coherent read that is still on that
+ * tick is folded into the baseline instead of counted, and chat stamped with that tick or earlier
+ * is ignored. Open interfaces are never folded after the press: they are published by client
+ * events that may run ahead of the tick number (Phase 4.2). A late answer to an <i>earlier</i>
  * action that lands on a later tick cannot be told apart this way; the subject filter is what
  * keeps it out when the earlier action involved other items.
  *
@@ -121,6 +123,15 @@ final class GameReaction {
     private record Baseline(List<Item> items, Set<Integer> open, long chatSeq, int animation, int tick) {
     }
 
+    /**
+     * One poll's reading of the game. {@code coherent}: the tick was the same before and after
+     * the read, so the snapshot-published state (inventory, animation) belongs to {@code tick}.
+     * Chat and open interfaces are published by client events, not with the tick, so they may
+     * already show the next tick's answer while {@code tick} is still the old one (Phase 4.2).
+     */
+    private record View(int tick, boolean coherent, List<Item> items, int animation, Set<Integer> open, List<ChatMessage> chat) {
+    }
+
     private final GameState state;
     private final Subject subject;
     private volatile Baseline base;
@@ -141,15 +152,25 @@ final class GameReaction {
      * the RuneLite adapter does since Phase 4.1, make this exact).
      */
     private Baseline read() {
-        Baseline b = null;
+        View v = view();
+        return new Baseline(v.items(), v.open(), lastSeq(v.chat()), v.animation(), v.tick());
+    }
+
+    /** Reads everything once, repeating (up to 3 times) if a new tick was published during the read. */
+    private View view() {
+        View v = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             int t = state.client().tick();
             Player p = state.localPlayer();
-            b = new Baseline(List.copyOf(state.client().inventory()), Set.copyOf(state.client().openInterfaces()),
-                    lastSeq(state.client().chatMessages()), p == null ? -1 : p.animation(), t);
-            if (state.client().tick() == t) return b;
+            List<Item> items = List.copyOf(state.client().inventory());
+            int anim = p == null ? -1 : p.animation();
+            Set<Integer> open = Set.copyOf(state.client().openInterfaces());
+            List<ChatMessage> chat = state.client().chatMessages();
+            boolean coherent = state.client().tick() == t;
+            v = new View(t, coherent, items, anim, open, chat);
+            if (coherent) return v;
         }
-        return b;
+        return v;
     }
 
     /** Any reaction counts (production start). */
@@ -171,46 +192,54 @@ final class GameReaction {
         armed = true;
     }
 
-    /** What has happened since the baseline (NONE if nothing yet). Cheap: no client-thread reads. */
+    /**
+     * What has happened since the baseline (NONE if nothing yet). Cheap: no client-thread reads.
+     *
+     * <p>The tick check and the state it applies to come from one {@link #view()} (Phase 4.2: the
+     * 4.1 code checked the tick, then read the state separately, so a tick published in between
+     * folded the real answer into the baseline and it was never reported). On the click's own
+     * tick only snapshot-published state from a coherent view is folded; chat is filtered by its
+     * own tick stamp and interfaces are never folded after the press, because both are published
+     * by client events that can run ahead of the tick number.
+     */
     Observed now() {
+        View v = view();
         Baseline b = base;
-        if (armed && state.client().tick() <= b.tick()) {
-            // Still the click's own tick: nothing here can be the server's answer to it.
-            Baseline fresh = read();
-            if (!fresh.items().equals(b.items()) || !fresh.open().equals(b.open()) || fresh.chatSeq() != b.chatSeq()
-                    || fresh.animation() != b.animation()) {
+        if (armed && v.coherent() && v.tick() <= b.tick()) {
+            // Still the click's own tick: the snapshot cannot hold the server's answer yet.
+            if (!v.items().equals(b.items()) || v.animation() != b.animation()) {
                 note("stale change on the click's own tick (" + b.tick() + ")");
+                b = new Baseline(v.items(), b.open(), b.chatSeq(), v.animation(), b.tick());
+                base = b;
             }
-            base = new Baseline(fresh.items(), fresh.open(), fresh.chatSeq(), fresh.animation(), b.tick());
-            return new Observed(Kind.NONE, "");
         }
-        List<ChatMessage> chat = state.client().chatMessages();
-        for (ChatMessage m : chat) {
+        for (ChatMessage m : v.chat()) {
             if (fresh(m, b) && m.type() == ChatMessage.Type.GAME && isRefusal(m.text())) {
                 return new Observed(Kind.REFUSAL, "game: " + m.text());
             }
         }
-        List<Item> inv = state.client().inventory();
+        List<Item> inv = v.items();
         if (!inv.equals(b.items())) {
             if (subject == null || touchesSubject(b.items(), inv)) return new Observed(Kind.INVENTORY, "inventory changed");
             note("unrelated inventory change");
         }
-        List<Integer> opened = reactionGroups(b);
+        List<Integer> opened = reactionGroups(b, v.open());
         if (!opened.isEmpty()) return new Observed(Kind.INTERFACE, "interface opened " + opened);
-        for (ChatMessage m : chat) {
+        for (ChatMessage m : v.chat()) {
             if (fresh(m, b) && m.type() == ChatMessage.Type.GAME) {
                 if (subject == null || subject.mentionedIn(m.text())) return new Observed(Kind.MESSAGE, "game message: " + m.text());
                 note("unrelated game message '" + m.text() + "'");
             }
         }
-        Player p = state.localPlayer();
-        if (p != null && p.animation() == -1 && b.animation() != -1) {
+        int anim = v.animation();
+        if (anim == -1 && b.animation() != -1) {
             // The animation running at the baseline has ended: if it starts again, that is new.
             base = new Baseline(b.items(), b.open(), b.chatSeq(), -1, b.tick());
         }
-        if (p != null && p.animation() != -1 && p.animation() != b.animation()) {
-            if (subject == null || p.health() < 0) return new Observed(Kind.ANIMATION, "player animating (" + p.animation() + ")");
-            note("animation " + p.animation() + " while the health bar shows (being hit?)");
+        if (anim != -1 && anim != b.animation()) {
+            Player p = state.localPlayer();
+            if (subject == null || p == null || p.health() < 0) return new Observed(Kind.ANIMATION, "player animating (" + anim + ")");
+            note("animation " + anim + " while the health bar shows (being hit?)");
         }
         return new Observed(Kind.NONE, "");
     }
@@ -358,9 +387,9 @@ final class GameReaction {
     }
 
     /** Groups opened since the baseline that answer a click: the level-up box answers an earlier action. */
-    private List<Integer> reactionGroups(Baseline b) {
+    private List<Integer> reactionGroups(Baseline b, Set<Integer> open) {
         int levelUp = state.client().knownGroup(org.bbnors.api.model.KnownInterface.LEVEL_UP);
-        return state.client().openInterfaces().stream().filter(g -> !b.open().contains(g) && g != levelUp).sorted().toList();
+        return open.stream().filter(g -> !b.open().contains(g) && g != levelUp).sorted().toList();
     }
 
     boolean interfaceOpened() {

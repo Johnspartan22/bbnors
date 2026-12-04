@@ -24,10 +24,12 @@ official client. The project does **not** include detection-evasion functionalit
   service flows, item selection and use-on, conditions and timers (2b); and a reliability layer
   that judges whether the game actually reacted, tracks production outcomes, and cancels cleanly
   on stop (3). Most actions return an `ActionResult` that says attempted / accepted / verified.
-- **Phase 4 and 4.1 (uncommitted):** use-on results separate evidence from proof and ignore
-  stale evidence; NPC answers are checked against an expected interface category; client-thread
-  reads report "no answer" instead of a default; the adapter publishes each tick's data as one
-  snapshot; production outcomes are conservative; examine returns the game's examine answer.
+- **Phase 4 and 4.1 are committed** (`a35f9995f7e070b95bee809118528cfc5d14a9ff`): use-on results
+  separate evidence from proof and ignore stale evidence; NPC answers are checked against an
+  expected interface category; client-thread reads report "no answer" instead of a default; the
+  adapter publishes each tick's data as one snapshot; production outcomes are conservative;
+  examine returns the game's examine answer. **Phase 4.2** (the commit after `a35f999`) fixes a
+  tick-boundary race in that stale-evidence filter and a few related defects; see TESTING.
 - **Verified against the simulator only.** All of the above passes its automated tests against
   `SimulatedGame` and the RuneLite API classes, but **none of it has been validated in the live
   client yet**. The live-client checklist (L1–L11) has not been run, so treat every live-client
@@ -52,7 +54,7 @@ official client. The project does **not** include detection-evasion functionalit
 ## Quick start
 
 ```bash
-./gradlew build -x :bbnors-motion:test             # compile + tests (see note)
+./gradlew build -PskipKnownMotionFailure          # compile + tests, minus ONE known motion test (see note)
 ./gradlew :bbnors-lab:run                         # interactive movement lab
 ./gradlew :bbnors-examples:run --args="list"              # registered scripts
 ./gradlew :bbnors-examples:run --args="woodcutter 300 7"
@@ -94,9 +96,10 @@ public final class Woodcutter extends TaskScript {
 
 Run it deterministically: `Simulation.create(42).runner(new Woodcutter()).runInline(500)`.
 
-**Test note:** 268 tests in total. One of them, `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`,
+**Test note:** 284 tests in total. One of them, `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`,
 is a known failure in the movement module, which the interaction-API work does not touch, so a
-plain `./gradlew build` currently fails on it. The other 267 pass. `bbnors-runelite` tests need
+plain `./gradlew build` currently fails on it. The other 283 pass. `-PskipKnownMotionFailure`
+excludes exactly that one test method (it is not run); the other 18 motion tests still run. `bbnors-runelite` tests need
 the RuneLite artifacts from `repo.runelite.net`. Details in [TESTING](docs/TESTING.md).
 
 **Windows setup:** `scripts/setup-windows.ps1` never discards local work. It updates the clone only

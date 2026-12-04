@@ -44,6 +44,17 @@ final class ClientThreadBridge {
     private final java.util.function.Consumer<Runnable> invoker;
     private final long timeoutMs;
     private volatile boolean closed;
+    /** Reads queued on the client thread whose callers are still waiting; failed at once by {@link #close()}. */
+    private final java.util.Set<CompletableFuture<?>> waiting = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Completes a waiting read when the bridge closes; reported as UNAVAILABLE. */
+    private static final class BridgeClosed extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        BridgeClosed() {
+            super("bridge closed (plugin stopping)", null, false, false);
+        }
+    }
 
     // Observability (Phase 4.1): every read is counted, and the last problem is kept for the diagnostic.
     private final java.util.concurrent.atomic.AtomicLong okReads = new java.util.concurrent.atomic.AtomicLong();
@@ -78,9 +89,16 @@ final class ClientThreadBridge {
             }
         }
         CompletableFuture<T> f = new CompletableFuture<>();
+        waiting.add(f);
         try {
             invoker.accept(() -> {
-                if (f.isDone()) return;   // timed out already: nobody is waiting, skip the work
+                // Timed out or closed already: nobody is waiting for this, so skip the work. (If the
+                // timeout lands after this check, the read still runs once; its answer is dropped.)
+                if (f.isDone()) return;
+                if (closed) {
+                    f.completeExceptionally(new BridgeClosed());
+                    return;
+                }
                 try {
                     f.complete(task.get());
                 } catch (Throwable t) {
@@ -88,18 +106,24 @@ final class ClientThreadBridge {
                 }
             });
         } catch (RuntimeException e) {
+            waiting.remove(f);
             return count(BridgeRead.unavailable("could not queue work on the client thread: " + e));
         }
+        if (closed) f.completeExceptionally(new BridgeClosed());   // closed while queueing
         try {
             return count(BridgeRead.ok(f.get(timeoutMs, TimeUnit.MILLISECONDS)));
         } catch (InterruptedException e) {
+            f.cancel(false);
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for the client thread");
         } catch (TimeoutException e) {
             f.cancel(false);   // if the queued read reaches the client thread later, it is skipped
             return count(BridgeRead.timeout(timeoutMs));
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof BridgeClosed) return count(BridgeRead.unavailable("bridge closed (plugin stopping)"));
             return count(BridgeRead.failed(e.getCause()));
+        } finally {
+            waiting.remove(f);
         }
     }
 
@@ -108,9 +132,13 @@ final class ClientThreadBridge {
         return read(task).orThrow();
     }
 
-    /** From now on every read is UNAVAILABLE (plugin shutdown). */
+    /**
+     * From now on every read is UNAVAILABLE (plugin shutdown). Reads already waiting return
+     * UNAVAILABLE at once, and their queued work is not run on the client thread.
+     */
     void close() {
         closed = true;
+        for (CompletableFuture<?> f : waiting) f.completeExceptionally(new BridgeClosed());
     }
 
     private <T> BridgeRead<T> count(BridgeRead<T> r) {

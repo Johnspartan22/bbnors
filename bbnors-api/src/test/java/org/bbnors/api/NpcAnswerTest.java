@@ -12,6 +12,7 @@ import org.bbnors.engine.timing.TaskScheduler;
 import org.junit.Test;
 
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -132,6 +133,44 @@ public class NpcAnswerTest {
         NpcService.Result r = ctx.services().flow("talk").interact("Phials", "Talk-to").run(Duration.ofSeconds(15));
         t.cancel();
         assertEquals(step(r).toString(), ActionResult.Status.NOT_VERIFIED, step(r).status());
+    }
+
+    // ---------------------------------------------------------------- Phase 4.2
+
+    @Test
+    public void noExpectedCategoryIsSatisfiedByAnotherCategory() {
+        // DIALOGUE, SHOP, BANK each against the tanning (production) interface; PRODUCTION against a dialogue.
+        int seed = 320;
+        for (NpcService.Expect e : List.of(NpcService.Expect.DIALOGUE, NpcService.Expect.SHOP, NpcService.Expect.BANK)) {
+            Simulation sim = besidePhials(seed++);
+            sim.game().ignoreNextServerResponse();
+            TaskScheduler.Task t = sim.clock().scheduler().scheduleAtFixedRate(1_200 * MS, 60_000 * MS, () -> sim.game().openTanning());
+            ActionResult r = step(sim.context().services().flow("talk").interact("Phials", "Talk-to", e).run(Duration.ofSeconds(15)));
+            t.cancel();
+            assertEquals(e + ": " + r, ActionResult.Status.NOT_VERIFIED, r.status());
+            assertTrue(e + ": " + r.reason(), r.reason().contains("other interface(s) opened instead: [" + SimulatedGame.GROUP_TANNING + "]"));
+        }
+        Simulation sim = besidePhials(seed);
+        sim.game().ignoreNextServerResponse();
+        TaskScheduler.Task t = sim.clock().scheduler().scheduleAtFixedRate(1_200 * MS, 60_000 * MS,
+                () -> sim.game().showNpcDialogue("Ellis", "Hello there."));
+        ActionResult r = step(sim.context().services().flow("talk").interact("Phials", "Talk-to", NpcService.Expect.PRODUCTION).run(Duration.ofSeconds(15)));
+        t.cancel();
+        assertEquals("PRODUCTION vs a dialogue: " + r, ActionResult.Status.NOT_VERIFIED, r.status());
+        assertTrue(r.reason(), r.reason().contains("no production interface opened"));
+    }
+
+    @Test
+    public void anUnrelatedInventoryChangeDoesNotHideTheNpcsAnswer() {
+        Simulation sim = besidePhials(331);
+        ScriptContext ctx = sim.context();
+        // Coins keep arriving while Phials answers: the answer (a dialogue) must still be seen.
+        TaskScheduler.Task t = sim.clock().scheduler().scheduleAtFixedRate(300 * MS, 300 * MS,
+                () -> sim.game().giveItem(SimulatedGame.COINS, "Coins", 1, false, true));
+        ActionResult r = step(ctx.services().flow("talk").interact("Phials", "Talk-to").run(Duration.ofSeconds(15)));
+        t.cancel();
+        assertTrue(r.toString(), r.verified());
+        assertTrue(r.detail(), r.detail().contains("dialogue interface opened"));
     }
 
     @Test

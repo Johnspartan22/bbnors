@@ -9,8 +9,9 @@
 | 2a | `64dcea3` | player stats, chat history, noted / stackable item flags | simulator + unit tests | not validated |
 | 2b | `2042e8d` | interfaces and widget trees, dialogue, production, NPC service flows, selection and use-on, conditions, timers | simulator + unit tests | not validated |
 | 3 | `a734f52` | reaction judging, production outcomes, cancellation, exact interface reading in the adapter | simulator + adapter unit tests | **not validated** |
-| 4 pre-review | uncommitted | use-on evidence must concern the action; production ignores late refusal-like noise; explicit per-action yield; safe `setup-windows.ps1` | 11 regression tests | not validated |
-| 4.1 | uncommitted | evidence vs proof and a stale-tick filter for use-on; NPC answer categories; client-thread reads that report "no answer"; atomic adapter snapshots; conservative production; marked examine answers | 34 API + 14 adapter tests | not validated |
+| 4 pre-review | `a35f999` | use-on evidence must concern the action; production ignores late refusal-like noise; explicit per-action yield; safe `setup-windows.ps1` | 11 regression tests | not validated |
+| 4.1 | `a35f999` | evidence vs proof and a stale-tick filter for use-on; NPC answer categories; client-thread reads that report "no answer"; atomic adapter snapshots; conservative production; marked examine answers | 34 API + 14 adapter tests | not validated |
+| 4.2 | the commit after `a35f999` | tick-boundary race in the stale filter; NPC answer hidden by inventory changes; bridge close vs waiting reads; targeted motion exclusion; docs | 15 API + 1 adapter tests | not validated |
 
 **Gate before anything new:** run the live-client checklist in TESTING.md (Stage A, then the
 Phase 4.1 checks V1–V8, then Stage B) and record the output. Fixes those runs expose come before
@@ -50,7 +51,7 @@ Ordered by value to a reusable framework. None of it requires external systems e
 
 | # | Task | Why | Size |
 |---|---|---|---|
-| P1 | **CI workflow** (GitHub Actions: `./gradlew build`, upload benchmark/evaluation artefacts) | keeps the test suite (268 tests) and `-Werror` enforced on every push; needs the known `MotionTest` failure resolved or excluded first | S |
+| P1 | **CI workflow** (GitHub Actions: `./gradlew build`, upload benchmark/evaluation artefacts) | keeps the test suite (284 tests) and `-Werror` enforced on every push; until the known `MotionTest` failure is fixed, CI can use `-PskipKnownMotionFailure` (excludes that one test only) | S |
 | P2 | **Calibration tooling**: import cursor recordings (CSV), segment movements, fit Fitts a/b, peak, curvature, spread → profile file + lab comparison | turns every assumption in MOVEMENT_DEFAULTS §4 into a measured value | M |
 | P3 | **Resolve the `wind` finding**: retune decimation/wind mapping or rename the preset; re-evaluate | the preset doesn't do what its name says | S |
 | P4 | **Promote hard-coded overshoot/correction constants to profile fields** (correction a-factor, curvature, pause σ, overshoot range) | removes the last hidden assumptions in the planner | S |

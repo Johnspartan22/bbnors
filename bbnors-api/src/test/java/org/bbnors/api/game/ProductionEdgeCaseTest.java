@@ -139,6 +139,30 @@ public class ProductionEdgeCaseTest {
     }
 
     @Test
+    public void twoActionsSeenAsOneStepDoNotOverstateCompletion() {
+        // Only 2 logs, but the 2nd step shows 30 shafts: by item count (45 = 3 x 15) the run looks
+        // complete, yet only 2 actions happened. An inferred yield needs one step per action.
+        Simulation sim = fletching(410, 2);
+        sim.game().setProductionYields(15, 30);
+        ProductionResult r = produce(sim, 3);
+        assertEquals(r.toString(), ProductionResult.Outcome.PARTIAL, r.outcome());
+        assertEquals(45, r.produced());
+    }
+
+    @Test
+    public void makeAllInterruptedByCombatIsNotCompleted() {
+        Simulation sim = fletching(411, 6);
+        TaskScheduler.Task t = whenShafts(sim, 15, () -> {
+            sim.game().setPlayerHealthBar(0.6);
+            sim.game().interruptProduction();
+        });
+        ProductionResult r = produce(sim, Production.ALL);
+        t.cancel();
+        assertEquals(r.toString(), ProductionResult.Outcome.INTERRUPTED, r.outcome());
+        assertEquals(15, r.produced());
+    }
+
+    @Test
     public void aKnownYieldStillCompletesInOneStep() {
         Simulation sim = Simulation.create(409);
         sim.game().giveItem(SimulatedGame.COWHIDE, "Cowhide", 5, false, false);

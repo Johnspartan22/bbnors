@@ -5,20 +5,27 @@
 ./gradlew :bbnors-api:test         # the interaction API
 ```
 
-**268 tests** as of Phase 4.1 (2026-12-04, `a734f52` plus uncommitted Phase 4 and 4.1
-changes). **267 pass, 0 skipped, 1 known failure**: `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`
-in `bbnors-motion`, which the interaction-API work does not touch. A plain `./gradlew build`
-stops on it; use `./gradlew build -x :bbnors-motion:test` until it is resolved.
+**284 tests** as of Phase 4.2 (2026-12-04; Phase 4 + 4.1 committed in
+`a35f9995f7e070b95bee809118528cfc5d14a9ff`, Phase 4.2 in the commit after it). **283 pass, 0
+skipped, 1 known failure**: `MotionTest.betaTimingPeaksEarlierThanMinimumJerk` in
+`bbnors-motion`, which the interaction-API work does not touch. A plain `./gradlew build` stops
+on it, as it should. `./gradlew build -PskipKnownMotionFailure` excludes **exactly that one test
+method** (it is not run, and Gradle does not report it as skipped); the other 18 motion tests
+still run. `-x :bbnors-motion:test` is no longer recommended: it drops all 19 motion tests.
+
+Evidence tiers: **simulator** = JUnit against `SimulatedGame`; **API/mock** = JUnit against
+RuneLite API classes and proxy-mocked clients (no game running); **live** = recorded in a running
+RuneLite client. Only the first two exist so far.
 
 | Module | Tests | Status |
 |---|---:|---|
 | core | 8 | pass |
 | motion | 19 | 18 pass, 1 known failure |
 | engine | 28 | pass |
-| api | 161 | pass (3 consecutive runs) |
+| api | 176 | pass (5 consecutive runs) |
 | lab | 7 | pass |
 | examples | 7 | pass |
-| runelite | 38 | pass against the RuneLite API classes (no live client; 3 consecutive runs) |
+| runelite | 39 | pass against the RuneLite API classes (API/mock, no live client; 5 consecutive runs) |
 
 **What these tests prove and what they don't.** Everything in `bbnors-api` and `bbnors-examples`
 runs against `SimulatedGame`. The adapter tests run against RuneLite API types with mocked
@@ -49,8 +56,9 @@ output is recorded, live behaviour is an assumption.
 | api | `WorkflowTest` | 5 | end-to-end workflows across several APIs, including failure and recovery |
 | api | `ReviewRegressionTest` | 11 | Phase 4 pre-review regressions (see below) |
 | api | `EvidenceModelTest` | 11 | Phase 4.1: use-on evidence vs proof, whole-word subject matching, stale evidence on the click's own tick, level-up box open before / during |
-| api | `NpcAnswerTest` | 10 | Phase 4.1: NPC answers judged by `NpcService.Expect` (dialogue, shop, bank, production, other), delayed answers, dialogue already open, unrelated interfaces |
-| api | `ProductionEdgeCaseTest` | 9 | Phase 4.1: variable yields, unrelated gains of the product, "make all" stopping with materials left, combat, failed (burnt) actions, nothing produced, early stop, known yields |
+| api | `NpcAnswerTest` | 12 | Phase 4.1: NPC answers judged by `NpcService.Expect` (dialogue, shop, bank, production, other), delayed answers, dialogue already open, unrelated interfaces |
+| api | `ProductionEdgeCaseTest` | 11 | Phase 4.1: variable yields, unrelated gains of the product, "make all" stopping with materials left, combat, failed (burnt) actions, nothing produced, early stop, known yields |
+| api | `TickBoundaryTest` | 11 | Phase 4.2: the click-tick boundary with a scripted client (no simulator, no sleeps): the tick moving right after the tick check or right before the inventory read, answers on the first new tick or several ticks late, unrelated answers, click-tick changes, repeated polls, interfaces and chat published ahead of the tick |
 | api | `ExamineTest` | 4 | Phase 4.1: the marked examine answer, not the first game message; unmarked clients give unconfirmed text |
 | api | `ScriptCompilerTest`, `ScriptStorageTest`, `ScriptLabSimulationTest` | 7 + 6 + 6 | Script Lab: compiling scripts from source, storage, running them against the simulator |
 | api | `PathFinderTest` | 3 | optimized A* equals reference cost on 200 random maps with legal steps; no corner cutting, adjacent goals; unreachable + reuse safety |
@@ -59,7 +67,7 @@ output is recorded, live behaviour is an assumption.
 | lab | `LabTest` | 7 | headless rendering with series colours present; palette cap enforced; export artefacts; JSON escaping; harness + full benchmark suite smoke run; evaluator recovers exact Fitts constants with randomness off; paired evaluation of presets (identical scenarios, 100% in target/continuity, precise slower and tighter than fast) |
 | examples | `ExamplesTest` | 6 | ServiceLoader discovery; woodcutter banks across 3 seeds; chicken fighter (moving targets) attacks and loots across 2 seeds; shipped example config files load; the `api-smoke` and `interface-probe` scripts run against the simulator |
 | runelite | `AdapterIntegrationTest` | 12 | snapshotting, liveness, refresh, idle tracking, collision copy, widget search, the client-thread bridge (mocked client); Phase 4.1: live reads throw instead of defaulting, the empty snapshot, immutability, readers on other threads see one tick, examine marking |
-| runelite | `ClientThreadBridgeTest` | 9 | Phase 4.1: successful reads, legitimate false / empty / null answers, timeouts, late answers dropped, failures with their cause, closed and rejecting bridges, inline reads, diagnostic text |
+| runelite | `ClientThreadBridgeTest` | 10 | Phase 4.1: successful reads, legitimate false / empty / null answers, timeouts, late answers dropped, failures with their cause, closed and rejecting bridges, inline reads, diagnostic text |
 | runelite | `RuneLiteInterfacesTest` | 9 | widget-tree reading against proxy-mocked interfaces: mount-point roots, sparse dynamic children, dynamic leaves, probe fallback, hidden state, clickability heuristic, the diagnostic report |
 | runelite | `ChatTypeTest` | 3 | which RuneLite chat types count as GAME (broadcasts and the welcome message do not) |
 | runelite | `HighlightRulesTest`, `ShapeUtilTest` | 3 + 2 | overlay highlight rules, shape geometry |
@@ -107,7 +115,7 @@ Simulator test hooks added for these: `ignoreNextServerResponse()`, `showLevelUp
 ## Regression tests from Phase 4.1
 
 Every test below was run against the Phase 4 code (`a734f52` + the Phase 4 diff, with only the new
-simulator hooks added). "Failed before" means it reproduced a defect there; "guard" means it
+simulator hooks added); both are now committed in `a35f999`. "Failed before" means it reproduced a defect there; "guard" means it
 already passed and pins behaviour that must not regress; "new API" means it needs a 4.1 addition
 and could not run before.
 
@@ -148,6 +156,28 @@ defect Phase 4.1 removes. The test is now `...AndReportsATimeoutWhenItIsStuck`: 
 action next to the player now answers on the next tick instead of the click's own tick, and so
 does examine. New test hooks: `onLeftPress`, `setProductionYields`, `failNextProductions`,
 `interruptProduction`, `setMarksExamineMessages`.
+
+## Regression tests from Phase 4.2
+
+Run against the committed `a35f999` code (extracted with `git archive`) before the fix.
+
+| Test | On `a35f999` | Defect |
+|---|---|---|
+| `TickBoundaryTest.tickAdvancesImmediatelyAfterTheTickCheck` | failed | **the tick-boundary race**: `now()` read the tick (still the click's), then the state separately; a tick published in between put the real answer into the "stale" baseline and it was never reported |
+| `TickBoundaryTest.tickAdvancesImmediatelyBeforeSnapshotAcquisition` | failed | same race, the tick moving just before the inventory read |
+| `TickBoundaryTest.anInterfaceShownByAClientEventBeforeTheTickMovesIsNotFolded` | failed | interfaces (published by client events, ahead of the tick number) were folded into the baseline on the click's tick: a real answer lost |
+| `TickBoundaryTest.chatIsJudgedByItsOwnTickStamp` | failed | the chat position was folded on the click's tick, so a message stamped with the next tick was lost |
+| `TickBoundaryTest` (7 others) | passed | guards: first-tick and late answers, unrelated answers, click-tick changes stay stale, repeated polls keep evidence and proof, level-up box, interfaces open at the press |
+| `NpcAnswerTest.anUnrelatedInventoryChangeDoesNotHideTheNpcsAnswer` | failed | `NpcService` only looked at interfaces when `now()` reported INTERFACE; any inventory change outranked it and hid the NPC's dialogue for the rest of the wait |
+| `NpcAnswerTest.noExpectedCategoryIsSatisfiedByAnotherCategory` | passed | guard: DIALOGUE, SHOP, BANK vs a production interface; PRODUCTION vs a dialogue |
+| `ProductionEdgeCaseTest.twoActionsSeenAsOneStepDoNotOverstateCompletion` | passed | guard: 2 actions (15 + 30) are not 3 actions of 15 |
+| `ProductionEdgeCaseTest.makeAllInterruptedByCombatIsNotCompleted` | passed | guard |
+| `ClientThreadBridgeTest.closingFailsWaitingReadsAtOnceAndTheirWorkNeverRuns` | failed | `close()` only stopped new reads: a waiting read blocked until its timeout and reported TIMEOUT, and its queued work could still run after shutdown |
+
+**Known, not solved** (documented in STATUS): a late answer to an earlier action on the *same*
+items or slots, arriving on a later tick, still counts as proof; chat is judged by its tick stamp,
+which assumes the client stamps it with the tick it belongs to (live check V1); a read that
+times out *while* already running on the client thread completes there and its answer is dropped.
 
 ## Setup script
 

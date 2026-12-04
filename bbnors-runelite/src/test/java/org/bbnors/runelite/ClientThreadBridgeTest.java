@@ -156,6 +156,23 @@ public class ClientThreadBridgeTest {
     }
 
     @Test
+    public void closingFailsWaitingReadsAtOnceAndTheirWorkNeverRuns() throws Exception {
+        java.util.List<Runnable> queued = new java.util.concurrent.CopyOnWriteArrayList<>();
+        ClientThreadBridge b = new ClientThreadBridge(() -> false, queued::add, 5_000);
+        AtomicInteger ran = new AtomicInteger();
+        java.util.concurrent.CompletableFuture<BridgeRead<Integer>> waiting =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> b.read(ran::incrementAndGet));
+        while (queued.isEmpty()) Thread.onSpinWait();   // the read is queued and its caller is waiting
+        long t0 = System.nanoTime();
+        b.close();
+        BridgeRead<Integer> r = waiting.get(2, TimeUnit.SECONDS);
+        assertEquals(r.toString(), BridgeRead.Status.UNAVAILABLE, r.status());
+        assertTrue("returned at close, not after the 5 s timeout", (System.nanoTime() - t0) / 1_000_000 < 1_000);
+        queued.forEach(Runnable::run);   // the client thread gets to the queued work later
+        assertEquals("work queued before shutdown is not run after it", 0, ran.get());
+    }
+
+    @Test
     public void aClientThreadThatRejectsWorkIsUnavailable() {
         ClientThreadBridge b = new ClientThreadBridge(() -> false, r -> {
             throw new RejectedExecutionException("shutting down");
