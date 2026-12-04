@@ -90,10 +90,16 @@ public final class Interactions {
     public boolean interact(Entity e, String action) {
         String label = action + " " + (e == null ? "<null>" : e.name());
         // Not "verified": a delivered click does not prove the game did it. Callers verify (e.g. wait for !npc.valid()).
-        return actions.run("interact", "Interactions.interact", label, e, false, () -> doInteract(e, action), e, action);
+        return actions.run("interact", "Interactions.interact", label, e, false, () -> doInteract(e, action, () -> { }), e, action);
     }
 
-    private boolean doInteract(Entity e, String action) {
+    /** As {@link #interact(Entity, String)}, running {@code beforePress} right before the press (Phase 4.1). */
+    boolean interact(Entity e, String action, Runnable beforePress) {
+        String label = action + " " + (e == null ? "<null>" : e.name());
+        return actions.run("interact", "Interactions.interact", label, e, false, () -> doInteract(e, action, beforePress), e, action);
+    }
+
+    private boolean doInteract(Entity e, String action, Runnable beforePress) {
         if (e == null) {
             actions.reason("target is null (nothing found?)");
             return false;
@@ -133,7 +139,7 @@ public final class Interactions {
                 actions.reason("no clickable area on screen");
                 return false;
             }
-            if (click(live, action, target)) {
+            if (click(live, action, target, beforePress)) {
                 return true;
             }
             if (!state.client().refresh(e).valid()) {
@@ -147,6 +153,15 @@ public final class Interactions {
 
     /** Menu-aware click on an arbitrary screen area (inventory slot, widget, ...). */
     public boolean click(Supplier<Rect> area, String action, String target) {
+        return click(area, action, target, () -> { });
+    }
+
+    /**
+     * As {@link #click(Supplier, String, String)}, running {@code beforePress} as late as the
+     * click allows: right before the left press, or right before the short move to the chosen
+     * menu row. A reaction baseline taken there misses nothing the click caused (Phase 4.1).
+     */
+    boolean click(Supplier<Rect> area, String action, String target, Runnable beforePress) {
         engine.mouse().moveTo(area, profile).await();
         MenuModel menu = state.client().menu();
         // The client recomputes hover entries once per frame: give it a couple of frames.
@@ -156,6 +171,7 @@ public final class Interactions {
                 })
                 .timeout(Duration.ofMillis(150)).poll(Duration.ofMillis(25)).test();
         if (hoverOk) {
+            beforePress.run();
             engine.mouse().click(MouseButton.LEFT).await();
             actions.result("left-click (hover was '" + action + "')");
             return true;
@@ -178,6 +194,7 @@ public final class Interactions {
         Rect row = entry.get().bounds();
         // Menu rows are short and wide: aim inside the text area, away from the row edges.
         Rect aim = new Rect(row.x() + 4, row.y() + 3, Math.max(1, row.width() * 0.6), Math.max(1, row.height() - 6));
+        beforePress.run();   // the row move is short; the same-tick rule covers what lands during it
         engine.mouse().moveAndClick(() -> aim, MouseButton.LEFT, profile).await();
         actions.result("menu row '" + entry.get().action() + " " + entry.get().target() + "'");
         return true;

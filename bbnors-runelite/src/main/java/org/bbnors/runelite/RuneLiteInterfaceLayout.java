@@ -37,7 +37,6 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     private static final int BANK_INVENTORY_CONTAINER = InterfaceID.Bankside.ITEMS;
     private static final int BANK_GROUP = 12;
     private static final int MINIMAP_ORBS_GROUP = 160;
-    private static final Rect FALLBACK_VIEWPORT = new Rect(4, 4, 512, 334);
 
     private final Client client;
     private final ClientThreadBridge bridge;
@@ -50,7 +49,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
     @Override
     public Rect viewport() {
         return bridge.call(() -> new Rect(client.getViewportXOffset(), client.getViewportYOffset(),
-                client.getViewportWidth(), client.getViewportHeight()), FALLBACK_VIEWPORT);
+                client.getViewportWidth(), client.getViewportHeight()));
     }
 
     @Override
@@ -68,7 +67,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
                 return new Rect(b.x + (slot % 4) * 42, b.y + (slot / 4) * 36, 36, 32);
             }
             return null;
-        }, null);
+        });
     }
 
     @Override
@@ -83,7 +82,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
             // Fully visible (not under the scroll edge)?
             if (r.y < area.y || r.y + r.height > area.y + area.height) return null;
             return rect(r);
-        }, null);
+        });
     }
 
     @Override
@@ -98,7 +97,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
             if (r.y < area.y) return -1;
             if (r.y + r.height > area.y + area.height) return 1;
             return 0;
-        }, 0);
+        });
     }
 
     @Override
@@ -106,7 +105,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
         return bridge.call(() -> {
             Widget c = client.getWidget(InterfaceID.Bankmain.ITEMS);
             return c == null || c.isHidden() ? null : rect(c.getBounds());
-        }, null);
+        });
     }
 
     @Override
@@ -119,7 +118,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
             if (a != null) return rect(a.getBounds());
             Widget w = client.getWidget(InterfaceID.Bankmain.DEPOSITINV);
             return w != null && !w.isHidden() ? rect(w.getBounds()) : null;
-        }, null);
+        });
     }
 
     @Override
@@ -127,7 +126,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
         return bridge.call(() -> {
             Widget w = findByAction(BANK_GROUP, "Close");
             return w != null ? rect(w.getBounds()) : null;
-        }, null);
+        });
     }
 
     /** The "View all items" bank tab, or null. */
@@ -135,7 +134,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
         return bridge.call(() -> {
             Widget w = findByAction(BANK_GROUP, "View all items");
             return w != null ? rect(w.getBounds()) : null;
-        }, null);
+        });
     }
 
     @Override
@@ -143,7 +142,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
         return bridge.call(() -> {
             Widget w = findByAction(MINIMAP_ORBS_GROUP, "Toggle Run");
             return w != null ? rect(w.getBounds()) : null;
-        }, null);
+        });
     }
 
     @Override
@@ -156,7 +155,7 @@ final class RuneLiteInterfaceLayout implements InterfaceLayout {
             if (p == null) return null;
             net.runelite.api.Point c = net.runelite.api.Perspective.localToMinimap(client, p.getLocalLocation());
             return c == null ? null : new Rect(c.getX() - 70, c.getY() - 70, 140, 140);
-        }, null);
+        });
     }
 
     // ------------------------------------------------------------------ helpers (client thread)

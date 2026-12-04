@@ -7,18 +7,41 @@
     Run this in PowerShell to set up bbnors + RuneLite adapter from scratch.
     Safe to re-run: skips steps that are already done, picks up where it left off.
 
+    Updating an existing clone never discards local work. The clone is only fast-forwarded to
+    origin/main when it is on main with no local changes and no local commits. Otherwise the
+    script stops and says what is there, unless you choose:
+      -NoUpdate    build the clone exactly as it is (no fetch, no reset)
+      -ForceReset  discard local changes and match origin/main; they are saved first in a git stash
+                   and a backup branch, and the script prints how to get them back
+
+.PARAMETER NoUpdate
+    Do not fetch or update the bbnors clone; build what is on disk (e.g. a patch under test).
+
+.PARAMETER ForceReset
+    Reset the clone to origin/main even with local changes or commits (backed up first).
+
 .EXAMPLE
     Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
     .\setup-windows.ps1
+
+.EXAMPLE
+    .\setup-windows.ps1 -NoUpdate -SkipRun     # build a locally applied patch without touching it
 #>
 
 param(
     [string]$InstallDir = "$HOME",
     [string]$RuneLiteVersion = "latest.release",
-    [switch]$SkipRun
+    [switch]$SkipRun,
+    [switch]$NoUpdate,
+    [switch]$ForceReset
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($NoUpdate -and $ForceReset) {
+    Write-Host "Choose one: -NoUpdate (keep the clone as it is) or -ForceReset (discard local changes)." -ForegroundColor Red
+    exit 1
+}
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -180,20 +203,112 @@ Write-Step "Step 3/10 - Getting bbnors source code"
 
 $bbnorsDir = Join-Path $InstallDir "bbnors"
 
+# Updating never silently discards local work (Phase 4 review, 2026-12-03). The old behaviour,
+# "git reset --hard origin/main" on every run, erased uncommitted patches and local commits and
+# then reported success.
+$pulled = $false        # the source changed, so the JARs must be rebuilt
+$forceRebuild = $false  # build what is on disk even if JARs exist (-NoUpdate / local changes)
+
+# Output lines of a read-only git command as an array (empty array = no output), or $null if git
+# failed. The leading comma stops PowerShell from unrolling an empty array into $null.
+function Get-GitLines {
+    param([string[]]$GitArgs)
+    $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1: stderr must not terminate the script
+    $out = & git -C $bbnorsDir @GitArgs 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $lines = @($out | Where-Object { "$_" -ne '' } | ForEach-Object { "$_" })
+    return ,$lines
+}
+
 if (Test-Path (Join-Path $bbnorsDir ".git")) {
-    Write-Skip "bbnors already cloned at $bbnorsDir"
-    Write-Info "Pulling latest changes..."
-    Push-Location $bbnorsDir
-    # Reset to match remote — safe because users shouldn't have local edits here
-    $pulled = Invoke-Checked "git fetch and reset to latest" {
-        git fetch origin 2>&1 | Out-Host
-        git reset --hard origin/main 2>&1 | Out-Host
+    if ($NoUpdate) {
+        $head = Get-GitLines @('rev-parse', '--short', 'HEAD')
+        $dirty = Get-GitLines @('status', '--porcelain')
+        $n = if ($null -eq $dirty) { '?' } else { $dirty.Count }
+        Write-Skip "-NoUpdate: using the clone at $bbnorsDir as it is (HEAD $head, $n changed file(s)); not fetching"
+        $forceRebuild = $true
+        $script:stepsSkipped++
     }
-    Pop-Location
-    if (-not $pulled) {
-        Write-Info "Pull failed (maybe no internet). Continuing with existing code."
+    else {
+        Write-Info "Checking for local changes before updating..."
+        $fetched = Invoke-Checked "git fetch origin" { git -C $bbnorsDir fetch origin 2>&1 | Out-Host }
+        $branch  = Get-GitLines @('rev-parse', '--abbrev-ref', 'HEAD')
+        $dirty   = Get-GitLines @('status', '--porcelain')
+        $ahead   = @()
+        if ($fetched) { $ahead = Get-GitLines @('rev-list', 'origin/main..HEAD') }
+        if ($null -eq $branch -or $null -eq $dirty -or $null -eq $ahead) {
+            Write-Fail "Could not read the state of $bbnorsDir (is it a git clone?). Nothing was changed."
+            $script:stepsFailed++
+            exit 1
+        }
+        $local = @()
+        if ("$branch" -ne 'main') { $local += "on branch '$branch', not main" }
+        if ($dirty.Count -gt 0) { $local += "$($dirty.Count) uncommitted change(s)" }
+        if ($ahead.Count -gt 0) { $local += "$($ahead.Count) local commit(s) not on origin/main" }
+
+        if (-not $fetched) {
+            Write-Info "Fetch failed (maybe no internet). Continuing with the existing code, unchanged."
+            $forceRebuild = $dirty.Count -gt 0
+            $script:stepsSkipped++
+        }
+        elseif ($local.Count -gt 0 -and -not $ForceReset) {
+            Write-Fail "Not updating ${bbnorsDir}: it has local work that an update would discard:"
+            foreach ($l in $local) { Write-Info "  - $l" }
+            foreach ($d in ($dirty | Select-Object -First 20)) { Write-Info "      $d" }
+            foreach ($c in ($ahead | Select-Object -First 10)) { Write-Info "      commit $c" }
+            Write-Host ""
+            Write-Host "Nothing was changed. Re-run with one of:" -ForegroundColor Yellow
+            Write-Host "  .\setup-windows.ps1 -NoUpdate     # build your local tree as it is" -ForegroundColor White
+            Write-Host "  .\setup-windows.ps1 -ForceReset   # back it up, then match origin/main" -ForegroundColor White
+            Write-Host "or commit / stash your work yourself first." -ForegroundColor Yellow
+            $script:stepsFailed++
+            exit 1
+        }
+        elseif ($local.Count -gt 0) {
+            # -ForceReset: explicitly authorised. Back everything up first, and say where.
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $backupBranch = "setup-backup-$stamp"
+            Write-Info "-ForceReset: backing up local work before matching origin/main"
+            $saved = Invoke-Checked "save HEAD as branch $backupBranch" { git -C $bbnorsDir branch $backupBranch HEAD 2>&1 | Out-Host }
+            if (-not $saved) { Write-Fail "Nothing was changed."; $script:stepsFailed++; exit 1 }
+            Write-Ok "HEAD saved as branch $backupBranch"
+            if ($dirty.Count -gt 0) {
+                $stashed = Invoke-Checked "stash local changes" {
+                    git -C $bbnorsDir stash push --include-untracked -m "setup-windows backup $stamp" 2>&1 | Out-Host
+                }
+                $stillDirty = Get-GitLines @('status', '--porcelain')
+                if (-not $stashed -or $null -eq $stillDirty -or $stillDirty.Count -gt 0) {
+                    Write-Fail "Could not stash every local change. Nothing was reset."
+                    $script:stepsFailed++
+                    exit 1
+                }
+                Write-Ok "Uncommitted changes saved in git stash ('setup-windows backup $stamp')"
+            }
+            $reset = Invoke-Checked "switch to main and reset to origin/main" {
+                git -C $bbnorsDir checkout -B main origin/main 2>&1 | Out-Host
+            }
+            if (-not $reset) { $script:stepsFailed++; exit 1 }
+            Write-Ok "Clone now matches origin/main"
+            Write-Info "To get your work back:  git -C $bbnorsDir stash list   /   git -C $bbnorsDir log $backupBranch"
+            $pulled = $true
+            $script:stepsPassed++
+        }
+        else {
+            # Clean, on main, nothing local: a fast-forward cannot lose anything.
+            $before = Get-GitLines @('rev-parse', 'HEAD')
+            $ff = Invoke-Checked "fast-forward to origin/main" { git -C $bbnorsDir merge --ff-only origin/main 2>&1 | Out-Host }
+            if (-not $ff) {
+                Write-Info "Fast-forward failed. Continuing with the existing code, unchanged."
+                $script:stepsSkipped++
+            }
+            else {
+                $after = Get-GitLines @('rev-parse', 'HEAD')
+                $pulled = "$before" -ne "$after"
+                if ($pulled) { Write-Ok "Updated to origin/main ($after)" } else { Write-Skip "Already up to date" }
+                $script:stepsSkipped++
+            }
+        }
     }
-    $script:stepsSkipped++
 }
 else {
     $cloned = Invoke-Checked "git clone bbnors" {
@@ -230,7 +345,7 @@ foreach ($i in 0..($jarModules.Count - 1)) {
     }
 }
 
-if ($allJarsExist -and -not $pulled) {
+if ($allJarsExist -and -not $pulled -and -not $forceRebuild) {
     # Only skip if we didn't just update the source
     Write-Skip "All 5 bbnors JARs already built"
     foreach ($name in $jarNames) {
@@ -240,6 +355,7 @@ if ($allJarsExist -and -not $pulled) {
 }
 else {
     if ($pulled) { Write-Info "Source updated - rebuilding JARs..." }
+    elseif ($forceRebuild) { Write-Info "Building the local tree as it is on disk..." }
     Push-Location $bbnorsDir
     $built = Invoke-Checked "Gradle build (this may take a minute the first time)" {
         & .\gradlew.bat :bbnors-core:jar :bbnors-motion:jar :bbnors-engine:jar :bbnors-api:jar :bbnors-examples:jar 2>&1 | Out-Host

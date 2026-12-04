@@ -322,6 +322,8 @@ public final class Inventory {
     // Phase 3: reactions are judged by GameReaction (game messages only, refusals fail, an animation
     // must start, walking extends the wait only up to a cap); slots are re-checked right before each
     // click; a stop request cancels instead of continuing; a leftover selection is cleared.
+    // Phase 4 review: use-on passes its items / target as the reaction's subject, so an unrelated
+    // game message, inventory change or block animation no longer verifies it.
 
     private static final Duration REACTION_TIMEOUT = Duration.ofSeconds(3);
     /** Longest a use-on waits while the player walks to its target. */
@@ -399,9 +401,11 @@ public final class Inventory {
 
     /**
      * Uses {@code item} on another inventory item (tinderbox on logs, needle on leather...).
-     * VERIFIED when the game reacts (inventory change, an interface or dialogue opening, a game
-     * message, or an animation starting); NOT_VERIFIED when it refuses ("Nothing interesting
-     * happens.", "You need...") or does nothing. The detail says what was observed.
+     * VERIFIED when the game reacts to <i>this</i> use: a change to the two items' slots or
+     * counts, an interface or dialogue opening (not the level-up box), a game message naming one
+     * of them, or an animation starting while not being hit. NOT_VERIFIED when it refuses
+     * ("Nothing interesting happens.", "You need...") or does nothing; unrelated evidence seen in
+     * the meantime is listed in the reason. The detail says what was observed.
      */
     public ActionResult useOnItem(String item, String target) {
         return actions().runResult("inventory", "Inventory.useOnItem", "Use " + item + " -> " + target, null,
@@ -431,9 +435,10 @@ public final class Inventory {
         Rect slot = state.client().layout().inventorySlot(target.get().slot());
         if (slot == null) return finish(ActionResult.notAttempted("inventory slot " + target.get().slot() + " not visible"));
         Rect aim = slot.inset(Math.min(6, slot.minSide() / 4));
-        GameReaction before = GameReaction.capture(state);
+        GameReaction before = GameReaction.capture(state, GameReaction.Subject.of(
+                List.of(src.get().name(), target.get().name()), java.util.Set.of(src.get().slot(), target.get().slot())));
         // While an item is selected the menu entry is "Use" with target "Tinderbox -> Logs".
-        boolean ok = interactions.click(() -> aim, "Use", src.get().name() + " -> " + target.get().name());
+        boolean ok = interactions.click(() -> aim, "Use", src.get().name() + " -> " + target.get().name(), before::markClick);
         state.invalidate();
         if (!ok) return finish(ActionResult.rejected("'Use " + src.get().name() + " -> " + target.get().name() + "' not accepted"));
         return finish(judge(before.await(engine, REACTION_TIMEOUT, REACTION_TIMEOUT), REACTION_TIMEOUT,
@@ -476,17 +481,24 @@ public final class Inventory {
         if (b == null) return ActionResult.notAttempted("'" + cur.name() + "' is not on screen");
         ActionResult sel = doSelect(src.get());
         if (!sel.verified()) return sel.attempted() ? ActionResult.rejected("select failed: " + sel.reason()) : sel;
-        GameReaction before = GameReaction.capture(state);
+        GameReaction before = GameReaction.capture(state, GameReaction.Subject.of(
+                List.of(src.get().name(), cur.name()), java.util.Set.of(src.get().slot())));
         boolean ok = interactions.click(() -> {
             Rect r = state.client().refresh(target).screenBounds();
             return r != null ? r : b;
-        }, "Use", src.get().name() + " -> " + cur.name());
+        }, "Use", src.get().name() + " -> " + cur.name(), before::markClick);
         state.invalidate();
         if (!ok) return finish(ActionResult.rejected("'Use " + src.get().name() + " -> " + cur.name() + "' not accepted"));
         return finish(judge(before.await(engine, REACTION_TIMEOUT, WALK_CAP), WALK_CAP, "used " + src.get().name() + " on " + cur.name()));
     }
 
-    /** Examines the first {@code name} stack. VERIFIED with the examine text as detail. */
+    /**
+     * Examines the first {@code name} stack. VERIFIED with the examine text as detail, when the
+     * client marks examine answers ({@link org.bbnors.api.model.GameClient#marksExamineMessages()}):
+     * other game messages arriving meanwhile are skipped. A client that cannot mark them gets
+     * ACCEPTED with the first new game message as an <i>unconfirmed</i> detail: it may be unrelated
+     * (Phase 4.1).
+     */
     public ActionResult examine(String name) {
         return actions().runResult("inventory", "Inventory.examine", "Examine " + name, null,
                 () -> first(name).map(this::doExamine).orElseGet(() -> ActionResult.notAttempted("no '" + name + "' in inventory")), name);
@@ -497,7 +509,7 @@ public final class Inventory {
                 () -> first(id).map(this::doExamine).orElseGet(() -> ActionResult.notAttempted("no item " + id + " in inventory")), id);
     }
 
-    /** Examine text of the first {@code name} stack, if the game answered. */
+    /** Examine text of the first {@code name} stack, if the game answered and it is known to be the examine answer. */
     public Optional<String> examineText(String name) {
         ActionResult r = examine(name);
         return r.verified() ? Optional.of(r.detail()) : Optional.empty();
@@ -506,17 +518,25 @@ public final class Inventory {
     private ActionResult doExamine(Item item) {
         long mark = GameReaction.lastSeq(state.client().chatMessages());
         if (!interactItem(item, "Examine")) return ActionResult.rejected("'Examine' not accepted on " + item.name());
+        boolean marks = state.client().marksExamineMessages();
         String[] text = {null};
+        List<String> skipped = new java.util.ArrayList<>();
         boolean ok = Awaits.until(engine, () -> {
             for (ChatMessage m : state.client().chatMessages()) {
-                if (m.seq() > mark && m.type() == ChatMessage.Type.GAME) {
+                if (m.seq() <= mark || m.type() != ChatMessage.Type.GAME) continue;
+                if (!marks || state.client().isExamineMessage(m)) {
                     text[0] = m.text();
                     return true;
                 }
+                if (!skipped.contains(m.text()) && skipped.size() < 5) skipped.add(m.text());
             }
             return false;
         }, REACTION_TIMEOUT);
-        return ok ? ActionResult.verified(text[0]) : ActionResult.notVerified("no examine message within " + REACTION_TIMEOUT.toMillis() + " ms", "clicked Examine");
+        String also = skipped.isEmpty() ? "" : "; skipped other game messages: " + skipped;
+        if (!ok) return ActionResult.notVerified("no examine message within " + REACTION_TIMEOUT.toMillis() + " ms" + also, "clicked Examine");
+        if (marks) return ActionResult.verified(text[0]);
+        return new ActionResult(ActionResult.Status.ACCEPTED, "this client cannot tell examine answers from other game messages:"
+                + " the text may be unrelated", text[0]);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -529,10 +549,16 @@ public final class Inventory {
         return Optional.empty();
     }
 
+    /**
+     * Proof (the items used changed, an interface opened) is VERIFIED; a refusal or silence is
+     * NOT_VERIFIED; evidence that the game answered without proof of the result (a message naming
+     * the items, an animation) is ACCEPTED: the click landed, the outcome is unknown (Phase 4.1).
+     */
     private static ActionResult judge(GameReaction.Waited w, Duration walkCap, String what) {
         GameReaction.Observed o = w.observed();
         if (o.refused()) return ActionResult.notVerified(o.detail(), what);
-        if (o.reacted()) return ActionResult.verified(what + " -> " + o.detail());
+        if (o.proof()) return ActionResult.verified(what + " -> " + o.detail());
+        if (o.evidenceOnly()) return new ActionResult(ActionResult.Status.ACCEPTED, w.noProofReason(), what + " -> " + o.detail());
         return ActionResult.notVerified(w.noReactionReason(REACTION_TIMEOUT, walkCap), what);
     }
 

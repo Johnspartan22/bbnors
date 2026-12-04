@@ -38,6 +38,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Adapter tests against the real RuneLite API <i>interfaces</i> (compiled from RuneLite's
@@ -265,7 +266,7 @@ public class AdapterIntegrationTest {
     }
 
     @Test
-    public void bridgeRunsOnTheClientThreadAndFallsBackWhenItIsStuck() throws Exception {
+    public void bridgeRunsOnTheClientThreadAndReportsATimeoutWhenItIsStuck() throws Exception {
         World w = new World();
         w.clientThread = false;
         ExecutorService clientLoop = Executors.newSingleThreadExecutor();
@@ -281,7 +282,7 @@ public class AdapterIntegrationTest {
             }
         };
         ClientThreadBridge bridge = new ClientThreadBridge(client, ct);
-        assertEquals(Boolean.TRUE, bridge.call(client::isClientThread, false));
+        assertEquals(Boolean.TRUE, bridge.call(client::isClientThread));
 
         clientLoop.execute(() -> {
             try {
@@ -291,9 +292,162 @@ public class AdapterIntegrationTest {
             }
         });
         long t0 = System.nanoTime();
-        assertEquals("fallback after the timeout, never blocks forever", "fallback", bridge.call(() -> "real", "fallback"));
+        // Phase 4.1: never blocks forever (as before), but reports the timeout instead of returning
+        // a made-up fallback that a caller could mistake for a real answer.
+        try {
+            bridge.call(() -> "real");
+            fail("a stuck client thread must not produce an answer");
+        } catch (org.bbnors.api.model.ClientUnavailableException e) {
+            assertEquals(org.bbnors.api.model.ClientUnavailableException.Kind.TIMEOUT, e.kind());
+        }
         assertTrue((System.nanoTime() - t0) / 1_000_000L < 2400);
+        assertEquals(1, bridge.timeouts());
         clientLoop.shutdownNow();
+    }
+
+    @Test
+    public void liveReadsWithoutAnAnswerThrowInsteadOfReturningDefaults() {
+        World w = new World();
+        w.clientThread = false;   // script thread; the stub ClientThread never runs queued work
+        RuneLiteGameClient gc = gameClient(w);
+        long t0 = System.nanoTime();
+        for (Runnable read : List.<Runnable>of(gc::selectionActive, gc::selectedItem, () -> gc.menu().isOpen(),
+                () -> gc.layout().inventorySlot(0), () -> gc.interfaceTree(149))) {
+            try {
+                read.run();
+                fail("no answer must not look like false / empty / not visible");
+            } catch (org.bbnors.api.model.ClientUnavailableException e) {
+                assertEquals(org.bbnors.api.model.ClientUnavailableException.Kind.TIMEOUT, e.kind());
+            }
+        }
+        assertTrue("each read gives up after the bridge timeout", (System.nanoTime() - t0) / 1_000_000L < 5 * 2400);
+        assertTrue(gc.bridgeStats(), gc.bridgeStats().contains("timeout 5"));
+        assertTrue("the diagnostic text says why", gc.interfaceReport().startsWith("unavailable: client thread did not answer"));
+        gc.close();
+        try {
+            gc.selectionActive();
+            fail("closed bridge");
+        } catch (org.bbnors.api.model.ClientUnavailableException e) {
+            assertEquals(org.bbnors.api.model.ClientUnavailableException.Kind.UNAVAILABLE, e.kind());
+        }
+    }
+
+    // ------------------------------------------------------------------ examine marking (Phase 4.1)
+
+    @Test
+    public void examineAnswersAreMarkedAndForgottenWithTheChatBuffer() {
+        RuneLiteGameClient gc = gameClient(new World());
+        assertTrue(gc.marksExamineMessages());
+        gc.onChatMessage(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.GAMEMESSAGE, "", "Your ring shattered.", "", 0));
+        gc.onChatMessage(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.ITEM_EXAMINE, "", "Logs cut from a tree.", "", 0));
+        gc.onChatMessage(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.NPC_EXAMINE, "", "A banker.", "", 0));
+        gc.onChatMessage(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.OBJECT_EXAMINE, "", "A tree.", "", 0));
+        List<org.bbnors.api.model.ChatMessage> chat = gc.chatMessages();
+        assertEquals(4, chat.size());
+        assertFalse(gc.isExamineMessage(chat.get(0)));
+        for (int i = 1; i < 4; i++) {
+            assertEquals("examine text is still GAME (unchanged contract)", org.bbnors.api.model.ChatMessage.Type.GAME, chat.get(i).type());
+            assertTrue(chat.get(i).text(), gc.isExamineMessage(chat.get(i)));
+        }
+        org.bbnors.api.model.ChatMessage examined = chat.get(1);
+        for (int i = 0; i < 120; i++) {
+            gc.onChatMessage(new net.runelite.api.events.ChatMessage(null, net.runelite.api.ChatMessageType.GAMEMESSAGE, "", "spam " + i, "", 0));
+        }
+        assertFalse("evicted with the buffer, not kept forever", gc.isExamineMessage(examined));
+        assertFalse(gc.isExamineMessage(null));
+    }
+
+    // ------------------------------------------------------------------ atomic snapshot (Phase 4.1)
+
+    @Test
+    public void beforeTheFirstSnapshotNothingIsMadeUp() {
+        RuneLiteGameClient gc = gameClient(new World());
+        assertFalse(gc.current().available());
+        assertEquals(-1, gc.tick());
+        assertNull(gc.localPlayer());
+        assertTrue(gc.npcs().isEmpty() && gc.players().isEmpty() && gc.objects().isEmpty() && gc.groundItems().isEmpty());
+        assertTrue(gc.inventory().isEmpty() && gc.equipment().isEmpty() && gc.bank().isEmpty());
+        assertFalse(gc.bankOpen());
+        assertEquals(-1, gc.runEnergy());
+        assertEquals(0, gc.idleTicks());
+        assertSame(org.bbnors.api.model.PlayerStats.UNKNOWN, gc.stats());
+        assertFalse("no scene yet: nothing is loaded", gc.loaded(new org.bbnors.api.model.Tile(3210, 3210, 0)));
+    }
+
+    @Test
+    public void aSnapshotCannotBeChangedAfterPublication() {
+        World w = new World();
+        w.npcs.add(npc("Chicken", 5, false));
+        RuneLiteGameClient gc = gameClient(w);
+        gc.snapshot();
+        ClientSnapshot s = gc.current();
+        assertEquals(1, s.npcs().size());
+        for (Runnable m : List.<Runnable>of(() -> s.npcs().add(null), () -> s.inventory().clear(), () -> s.players().clear(),
+                () -> s.objects().clear(), () -> s.groundItems().clear(), () -> s.latest().clear())) {
+            try {
+                m.run();
+                fail("snapshot collections are read-only");
+            } catch (UnsupportedOperationException expected) {
+                // ok
+            }
+        }
+        w.npcs.clear();
+        w.tick++;
+        assertEquals("the client changing does not change a published snapshot", 1, s.npcs().size());
+        gc.snapshot();
+        assertEquals(0, gc.current().npcs().size());
+        assertEquals(1, s.npcs().size());
+        assertSame("getters read the newest snapshot", gc.current().npcs(), gc.npcs());
+    }
+
+    @Test
+    public void readersOnOtherThreadsAlwaysSeeOneTicksData() throws Exception {
+        World w = new World();
+        List<NPC> pool = new ArrayList<>();
+        for (int i = 0; i < 5; i++) pool.add(npc("Chicken", i, false));
+        RuneLiteGameClient gc = gameClient(w);
+        int base = 1000;
+        // Tick base+k has exactly k % 5 NPCs: a reader that sees another count with that tick saw a torn snapshot.
+        java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicInteger checked = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<String> torn = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread reader = new Thread(() -> {
+            while (!done.get()) {
+                ClientSnapshot s = gc.current();
+                if (!s.available()) continue;
+                int expect = (s.tick() - base) % 5;
+                if (s.npcs().size() != expect || s.latest().size() < expect || s.localPlayer() == null) {
+                    torn.compareAndSet(null, "tick " + s.tick() + " with " + s.npcs().size() + " NPCs");
+                }
+                checked.incrementAndGet();
+            }
+        });
+        // The API's pattern (GameReaction): getters, with the tick read before and after. Exact only
+        // if the tick is published together with the data.
+        Thread getterReader = new Thread(() -> {
+            while (!done.get()) {
+                int t1 = gc.tick();
+                int n = gc.npcs().size();
+                int t2 = gc.tick();
+                if (t1 == t2 && t1 > base && n != (t1 - base) % 5) {
+                    torn.compareAndSet(null, "getters: tick " + t1 + " with " + n + " NPCs");
+                }
+            }
+        });
+        reader.start();
+        getterReader.start();
+        for (int k = 1; k <= 3000; k++) {
+            w.tick = base + k;
+            w.npcs.clear();
+            w.npcs.addAll(pool.subList(0, k % 5));
+            gc.snapshot();
+        }
+        done.set(true);
+        reader.join(5000);
+        getterReader.join(5000);
+        assertNull(torn.get(), torn.get());
+        assertTrue("the reader really ran concurrently: " + checked.get(), checked.get() > 100);
+        assertEquals(base + 3000, gc.tick());
     }
 
     @Test

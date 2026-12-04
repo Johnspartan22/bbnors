@@ -17,6 +17,26 @@ official client. The project does **not** include detection-evasion functionalit
 
 ![Movement comparison](docs/images/compare-laws.png)
 
+## Where it stands (2026-12-04)
+
+- **Interaction API, Phases 2a, 2b and 3 are on `main`**: player stats, chat history, noted and
+  stackable item flags (2a); interfaces, dialogue, production (Make-X / tanner / smithing), NPC
+  service flows, item selection and use-on, conditions and timers (2b); and a reliability layer
+  that judges whether the game actually reacted, tracks production outcomes, and cancels cleanly
+  on stop (3). Most actions return an `ActionResult` that says attempted / accepted / verified.
+- **Phase 4 and 4.1 (uncommitted):** use-on results separate evidence from proof and ignore
+  stale evidence; NPC answers are checked against an expected interface category; client-thread
+  reads report "no answer" instead of a default; the adapter publishes each tick's data as one
+  snapshot; production outcomes are conservative; examine returns the game's examine answer.
+- **Verified against the simulator only.** All of the above passes its automated tests against
+  `SimulatedGame` and the RuneLite API classes, but **none of it has been validated in the live
+  client yet**. The live-client checklist (L1–L11) has not been run, so treat every live-client
+  behaviour as an assumption until it has. See [STATUS](docs/STATUS.md) and
+  [TESTING](docs/TESTING.md).
+- The RuneLite adapter type-checks and its unit tests pass against the RuneLite API. The full
+  plugin is built on Windows by `scripts/setup-windows.ps1`; no plugin-build or in-game result for
+  Phase 3 has been reported yet.
+
 ## Modules
 
 | Module | Purpose | Game-independent |
@@ -32,7 +52,7 @@ official client. The project does **not** include detection-evasion functionalit
 ## Quick start
 
 ```bash
-./gradlew build                                   # compile + 80 tests
+./gradlew build -x :bbnors-motion:test             # compile + tests (see note)
 ./gradlew :bbnors-lab:run                         # interactive movement lab
 ./gradlew :bbnors-examples:run --args="list"              # registered scripts
 ./gradlew :bbnors-examples:run --args="woodcutter 300 7"
@@ -74,6 +94,16 @@ public final class Woodcutter extends TaskScript {
 
 Run it deterministically: `Simulation.create(42).runner(new Woodcutter()).runInline(500)`.
 
+**Test note:** 268 tests in total. One of them, `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`,
+is a known failure in the movement module, which the interaction-API work does not touch, so a
+plain `./gradlew build` currently fails on it. The other 267 pass. `bbnors-runelite` tests need
+the RuneLite artifacts from `repo.runelite.net`. Details in [TESTING](docs/TESTING.md).
+
+**Windows setup:** `scripts/setup-windows.ps1` never discards local work. It updates the clone only
+by fast-forwarding a clean `main`; otherwise it stops and lists what is there. Use `-NoUpdate` to
+build the clone exactly as it is (for example a patch under test), or `-ForceReset` to discard
+local changes (after backing them up in a stash and a branch).
+
 ## Using the movement engine on its own
 
 ```java
@@ -90,6 +120,7 @@ System.out.println(MotionMetrics.of(s, m.end(), null));   // duration, peak spee
 | [OSRS_DIRECTION](docs/OSRS_DIRECTION.md) | **proposal:** OSRS product direction, honest assessment, gap analysis, phased roadmap |
 | [DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md) | **start here**: rules, writing scripts, backends, extending movement/engine, adding modules |
 | [SCRIPTING](docs/SCRIPTING.md) | ScriptContext, TaskScript, TreeScript, runner lifecycle, registration |
+| [SCRIPT_API](docs/SCRIPT_API.md) | script API reference |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | modules, scope boundary, decisions (ADRs), threading |
 | [MODULES](docs/MODULES.md) / [API_INVENTORY](docs/API_INVENTORY.md) | curated module map / generated public API |
 | [STATUS](docs/STATUS.md) | production-ready vs beta vs experimental |

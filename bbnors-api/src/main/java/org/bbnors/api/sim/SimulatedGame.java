@@ -221,8 +221,32 @@ public final class SimulatedGame implements GameClient, InputBackend {
     /** Records a game message in the chat history and forwards it to the message listener. */
     private void gameMessage(String text) {
         chat.addLast(new ChatMessage(++chatSeq, tick, ChatMessage.Type.GAME, "", text));
-        while (chat.size() > CHAT_LIMIT) chat.removeFirst();
+        while (chat.size() > CHAT_LIMIT) examineSeqs.remove(chat.removeFirst().seq());
         messages.accept(text);
+    }
+
+    /** Seqs of buffered messages that answered an "Examine" (as RuneLite's examine message types do). */
+    private final java.util.Set<Long> examineSeqs = new java.util.HashSet<>();
+    private boolean marksExamine = true;
+
+    private void examineMessage(String text) {
+        gameMessage(text);
+        examineSeqs.add(chatSeq);
+    }
+
+    @Override
+    public synchronized boolean marksExamineMessages() {
+        return marksExamine;
+    }
+
+    @Override
+    public synchronized boolean isExamineMessage(ChatMessage m) {
+        return marksExamine && m != null && examineSeqs.contains(m.seq());
+    }
+
+    /** Pretend to be a client that cannot tell examine answers from other game messages (tests). */
+    public synchronized void setMarksExamineMessages(boolean marks) {
+        marksExamine = marks;
     }
 
     @Override
@@ -281,6 +305,54 @@ public final class SimulatedGame implements GameClient, InputBackend {
         droppedKeys = n;
     }
 
+    private int ignoreServerResponses;
+    private Runnable onLeftPress;
+    private final java.util.ArrayDeque<Integer> productionYields = new java.util.ArrayDeque<>();
+    private int failNextProductions;
+
+    /** The next production actions yield these amounts instead of the usual 15 (variable yields; tests). */
+    public synchronized void setProductionYields(int... yields) {
+        productionYields.clear();
+        for (int y : yields) productionYields.add(y);
+    }
+
+    /** The next {@code n} production actions use up their materials and make nothing (burnt / failed; tests). */
+    public synchronized void failNextProductions(int n) {
+        failNextProductions = n;
+    }
+
+    /** Stops the current production silently, as being attacked or clicked away would (tests). */
+    public synchronized void interruptProduction() {
+        makingRemaining = 0;
+        player.animation = -1;
+    }
+    private int leftPressesUntilHook;
+
+    /**
+     * Runs {@code r} on the {@code nth} left press from now (1 = the next one), on the same tick
+     * and before the press is handled: e.g. an earlier action's late answer arriving just as a
+     * new click is made (tests).
+     */
+    public synchronized void onLeftPress(int nth, Runnable r) {
+        leftPressesUntilHook = nth;
+        onLeftPress = r;
+    }
+
+    /** The next batch of server responses is lost: the click is taken but the game never answers (tests). */
+    public synchronized void ignoreNextServerResponse() {
+        ignoreServerResponses++;
+    }
+
+    /** Shows the level-up box for {@code sk} as if a previous action had just levelled it (tests). */
+    public synchronized void showLevelUp(Skill sk) {
+        levelUp(sk, realLevel[sk.ordinal()]);
+    }
+
+    /** Shows (ratio 0..1) or hides (-1) the local player's health bar, as when being hit (tests). */
+    public synchronized void setPlayerHealthBar(double ratio) {
+        player.healthBar = ratio;
+    }
+
     /** Sets the local player's animation directly (tests: an animation already running before an action). */
     public synchronized void setPlayerAnimation(int animation) {
         player.animation = animation;
@@ -294,7 +366,11 @@ public final class SimulatedGame implements GameClient, InputBackend {
         if (!pending.isEmpty()) {
             List<Runnable> run = new ArrayList<>(pending);
             pending.clear();
-            run.forEach(Runnable::run);
+            if (ignoreServerResponses > 0) {
+                ignoreServerResponses--;   // the server never answers this batch (test hook)
+            } else {
+                run.forEach(Runnable::run);
+            }
         }
         player.step();
         stepProduction();
@@ -431,6 +507,11 @@ public final class SimulatedGame implements GameClient, InputBackend {
         camera.mousePress(button);
         Vec2 p = new Vec2(mouseX, mouseY);
         if (button == MouseButton.LEFT) {
+            if (onLeftPress != null && --leftPressesUntilHook <= 0) {
+                Runnable hook = onLeftPress;
+                onLeftPress = null;
+                hook.run();   // same tick as the press, before the click is handled
+            }
             int selBefore = selectedSlot;
             if (menuOpen) {
                 for (int i = 0; i < menuEntries.size(); i++) {
@@ -674,7 +755,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
                 ground.add(new SimGroundItem(it.id(), it.name(), it.quantity(), player.tile, tick));
             }
             case "Use" -> selectedSlot = slot;
-            case "Examine" -> gameMessage(examineText(it));
+            // The server answers an examine on the next tick, marked as an examine response.
+            case "Examine" -> pending.add(() -> examineMessage(examineText(it)));
             case "Wield" -> {
                 inventory[slot] = null;
                 equipment.removeIf(e -> e.slot() == 3);
@@ -1212,8 +1294,14 @@ public final class SimulatedGame implements GameClient, InputBackend {
             return;
         }
         remove(LOGS, 1);
-        giveItem(ARROW_SHAFT, "Arrow shaft", 15, false, true);
-        gameMessage("You carefully cut the wood into 15 arrow shafts.");
+        if (failNextProductions > 0) {
+            failNextProductions--;   // materials used up, nothing made (like a burnt fish)
+            gameMessage("You slip and ruin the wood.");
+        } else {
+            int yield = productionYields.isEmpty() ? 15 : productionYields.poll();
+            giveItem(ARROW_SHAFT, "Arrow shaft", yield, false, true);
+            gameMessage("You carefully cut the wood into " + yield + " arrow shafts.");
+        }
         gainXp(Skill.FLETCHING, 5);
         makingRemaining--;
         makingCooldown = 2;
@@ -1509,6 +1597,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         SimObject chopping;
         SimNpc fighting;
         int animation = -1;
+        double healthBar = -1;
 
         SimPlayer(Tile t) {
             super(-1, "You", t);
@@ -1527,8 +1616,10 @@ public final class SimulatedGame implements GameClient, InputBackend {
             path.addAll(p);
             onArrive = arrive;
             if (path.isEmpty() && arrive != null) {
+                // Already there: the server still answers on the next tick, never the click's own
+                // (Phase 4.1: the API relies on that to ignore stale evidence).
                 onArrive = null;
-                arrive.run();
+                pending.add(arrive);
             }
         }
 
@@ -1591,6 +1682,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         @Override Rect boundsUnlocked() { return boundsAt(tile, 24, 40, 16); }
         @Override public int animation() { synchronized (SimulatedGame.this) { return animation; } }
         @Override public boolean moving() { synchronized (SimulatedGame.this) { return !path.isEmpty(); } }
+        @Override public double health() { synchronized (SimulatedGame.this) { return healthBar; } }
     }
 
     private final class Layout implements InterfaceLayout {

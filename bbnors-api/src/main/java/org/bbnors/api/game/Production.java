@@ -5,6 +5,7 @@ import org.bbnors.api.actions.ActionTracker;
 import org.bbnors.api.model.InterfaceTree;
 import org.bbnors.api.model.Item;
 import org.bbnors.api.model.KnownInterface;
+import org.bbnors.api.model.Player;
 import org.bbnors.api.model.WidgetNode;
 import org.bbnors.engine.InteractionEngine;
 
@@ -142,7 +143,7 @@ public final class Production {
      */
     public ActionResult makeAndWait(String product, int quantity, String producedItem, Duration timeout) {
         return actions.runResult("production", "Production.makeAndWait", "Make " + qty(quantity) + " " + product + " and wait", null, () -> {
-            ProductionResult r = doProduce(product, quantity, producedItem, timeout);
+            ProductionResult r = doProduce(product, quantity, producedItem, 0, timeout);
             return switch (r.outcome()) {
                 case COMPLETED -> ActionResult.verified(r.toString());
                 case NOT_STARTED -> r.start() != null && !r.start().accepted() ? r.start() : ActionResult.notVerified(r.reason(), r.toString());
@@ -158,21 +159,35 @@ public final class Production {
      * inferred from the first increase. Tracked by ActionTracker (verified only when COMPLETED).
      */
     public ProductionResult produce(String product, int quantity, String producedItem, Duration timeout) {
+        return produce(product, quantity, producedItem, 0, timeout);
+    }
+
+    /**
+     * Same, with the per-action yield known up front ({@code perAction} items per make-action; 0 =
+     * infer it). Pass it when the game can make several actions' worth at once (a tanner tans every
+     * hide in one go): inferred from a single increase, "one action of 5" and "five actions of 1"
+     * look the same, so such a run is never reported COMPLETED without it.
+     */
+    public ProductionResult produce(String product, int quantity, String producedItem, int perAction, Duration timeout) {
         ProductionResult[] out = new ProductionResult[1];
         actions.runResult("production", "Production.produce", "Produce " + qty(quantity) + " " + product, null, () -> {
-            out[0] = doProduce(product, quantity, producedItem, timeout);
+            out[0] = doProduce(product, quantity, producedItem, Math.max(0, perAction), timeout);
             return out[0].completed() ? ActionResult.verified(out[0].toString())
                     : ActionResult.notVerified(out[0].outcome() + ": " + out[0].reason(), out[0].toString());
-        }, product, quantity, producedItem, timeout);
+        }, product, quantity, producedItem, perAction, timeout);
         return out[0];
     }
 
     /** Ticks without a new item, while idle, after which production counts as stopped. */
     private static final int STALL_TICKS = 6;
 
-    private ProductionResult doProduce(String product, int quantity, String producedItem, Duration timeout) {
+    private ProductionResult doProduce(String product, int quantity, String producedItem, int knownYield, Duration timeout) {
         int group = openGroup();
         int before = count(producedItem);
+        // The inventory at the same moment as {@code before}: the first step is judged against it.
+        List<Item> startInv = List.copyOf(state.client().inventory());
+        Player startPlayer = state.localPlayer();
+        boolean hitAtStart = startPlayer != null && startPlayer.health() >= 0;   // already fighting before the click
         long deadline = engine.clock().nanos() + timeout.toNanos();
         // Baseline for interruptions, taken BEFORE the click: a level-up can arrive with the very
         // first item. The production menu closing later is not counted (only new groups are).
@@ -188,31 +203,64 @@ public final class Production {
                         start.reason().isEmpty() ? start.status().toString() : start.reason(), start);
             }
         }
+        int[] base = {before};           // raised by unattributed gains, so they are not counted as made
         int[] last = {before};
-        int[] perAction = {0};
+        int[] perAction = {knownYield};
+        int[] increases = {0};           // attributed increases seen: one per production step (yield evidence)
+        int[] unattributed = {0};        // product gained with nothing consumed: not production
+        int[] failedActions = {0};       // materials consumed, no product (burnt / failed)
+        java.util.Set<String> consumed = new java.util.LinkedHashSet<>();   // materials seen being used
+        java.util.concurrent.atomic.AtomicReference<List<Item>> prevInv = new java.util.concurrent.atomic.AtomicReference<>(startInv);
         int[] lastChangeTick = {state.client().tick()};
         String[] stop = {null};          // why the run ended early, if it did
+        String[] lateRefusal = {null};   // a refusal-looking message after items were made, while still producing
         boolean[] interrupted = {false};
         boolean[] complete = {false};
         boolean ended = Awaits.until(engine, () -> {
+            List<Item> inv = List.copyOf(state.client().inventory());
             int now = count(producedItem);
-            if (now != last[0]) {
-                int step = now - last[0];
+            // Production is atomic per tick: materials go and the product appears together. Which
+            // other items decreased in this step tells production apart from anything else.
+            java.util.Set<String> used = decreased(prevInv.getAndSet(inv), inv, producedItem);
+            int step = now - last[0];
+            if (step > 0 && used.isEmpty()) {
+                // The product appeared with nothing consumed (a pickup, a trade...): not production.
+                unattributed[0] += step;
+                base[0] += step;
+            } else if (step > 0) {
+                increases[0]++;
+                consumed.addAll(used);
                 // Yield per action = the smallest increase seen (robust if two actions ever land
                 // in one observed step).
-                if (step > 0 && (perAction[0] == 0 || step < perAction[0])) perAction[0] = step;
-                last[0] = now;
+                if (knownYield == 0 && (perAction[0] == 0 || step < perAction[0])) perAction[0] = step;
+                lastChangeTick[0] = state.client().tick();
+            } else if (!used.isEmpty() && (consumed.isEmpty() || !java.util.Collections.disjoint(consumed, used))) {
+                failedActions[0]++;    // materials used, nothing made
+                consumed.addAll(used);
                 lastChangeTick[0] = state.client().tick();
             }
-            long made = (long) now - before;
-            if (quantity != ALL && perAction[0] > 0 && made >= (long) quantity * perAction[0]) {   // long: no overflow
+            if (step < 0) lastChangeTick[0] = state.client().tick();
+            last[0] = now;
+            long made = (long) now - base[0];
+            // COMPLETED needs the yield (given, or inferred as the smallest step) times the quantity,
+            // and, when inferred, one production step per requested action: a double yield on one
+            // action must not end the run early.
+            boolean enough = perAction[0] > 0 && made >= (long) quantity * perAction[0]   // long: no overflow
+                    && (knownYield > 0 || increases[0] >= quantity);
+            if (quantity != ALL && enough) {
                 complete[0] = true;
                 return true;
             }
             GameReaction.Observed o = run.now();
             if (o.refused()) {
-                stop[0] = o.detail();
-                return true;
+                // Before the first item a refusal ends the run at once. After that, a message that
+                // merely looks like one ("You need to wait...") may come from anything else: only
+                // believe it once production has visibly stopped (Phase 4 review).
+                if (made <= 0 || stoppedProducing(lastChangeTick[0], 2)) {
+                    stop[0] = o.detail();
+                    return true;
+                }
+                lateRefusal[0] = o.detail();
             }
             List<Integer> opened = run.newGroups();
             if (!opened.isEmpty() && !dialogue.isInputOpen()) {
@@ -227,13 +275,23 @@ public final class Production {
                 return true;
             }
             if (stoppedProducing(lastChangeTick[0], STALL_TICKS)) {
-                stop[0] = "production stopped (idle, no new items for " + STALL_TICKS + " ticks)";
+                Player p = state.localPlayer();
+                if (!hitAtStart && p != null && p.health() >= 0) {
+                    // It stopped while the health bar shows: being attacked stopped it.
+                    interrupted[0] = true;
+                    stop[0] = "production stopped while the health bar shows (under attack?)";
+                    return true;
+                }
+                stop[0] = (lateRefusal[0] != null ? lateRefusal[0] + "; " : "")
+                        + "production stopped (idle, no new items for " + STALL_TICKS + " ticks)";
                 return true;
             }
             return engine.clock().nanos() >= deadline;
         }, timeout.plusSeconds(1));
-        int made = Math.max(0, count(producedItem) - before);
+        int made = Math.max(0, count(producedItem) - base[0]);
         int per = perAction[0];
+        String notes = (failedActions[0] > 0 ? "; " + failedActions[0] + " action(s) used materials without producing " + producedItem : "")
+                + (unattributed[0] > 0 ? "; " + unattributed[0] + " " + producedItem + " appeared with nothing consumed (not counted)" : "");
         if (complete[0]) return new ProductionResult(ProductionResult.Outcome.COMPLETED, quantity, made, per, "", start);
         if (!ended || stop[0] == null) {
             // The timeout ran out. If production has visibly stopped by now (idle, nothing new for
@@ -245,16 +303,45 @@ public final class Production {
                         "still producing when the " + timeout.toMillis() + " ms timeout ran out" + wrongItemHint(run, made, producedItem), start);
             }
         }
-        if (interrupted[0]) return new ProductionResult(ProductionResult.Outcome.INTERRUPTED, quantity, made, per, stop[0], start);
+        if (interrupted[0]) return new ProductionResult(ProductionResult.Outcome.INTERRUPTED, quantity, made, per, stop[0] + notes, start);
         if (made <= 0) {
-            return new ProductionResult(ProductionResult.Outcome.NOTHING_PRODUCED, quantity, 0, 0, stop[0] + wrongItemHint(run, made, producedItem), start);
+            return new ProductionResult(ProductionResult.Outcome.NOTHING_PRODUCED, quantity, 0, 0,
+                    stop[0] + wrongItemHint(run, made, producedItem) + notes, start);
         }
-        if (quantity == ALL) return new ProductionResult(ProductionResult.Outcome.COMPLETED, quantity, made, per, "", start);
+        if (quantity == ALL) {
+            // "Make all" is complete only when a material ran out; stopping with materials left is not.
+            List<Item> inv = state.client().inventory();
+            boolean exhausted = consumed.stream().anyMatch(n -> total(inv, n) == 0);
+            if (exhausted) return new ProductionResult(ProductionResult.Outcome.COMPLETED, quantity, made, per, "", start);
+            String left = consumed.stream().map(n -> n + " " + total(inv, n)).collect(java.util.stream.Collectors.joining(", "));
+            return new ProductionResult(ProductionResult.Outcome.PARTIAL, quantity, made, per,
+                    stop[0] + "; materials left: " + left + " (none ran out)" + notes, start);
+        }
+        String yieldNote = knownYield == 0 && increases[0] == 1 && made >= quantity
+                ? "; per-action yield unconfirmed (inferred from a single increase of " + made
+                        + "): if the game makes several at once, pass perAction to produce()"
+                : "";
         return new ProductionResult(ProductionResult.Outcome.PARTIAL, quantity, made, per,
-                stop[0] + "; " + (per > 0 ? made / per : 0) + " of " + quantity + " actions done", start);
+                stop[0] + "; " + (per > 0 ? made / per : 0) + " of " + quantity + " actions done" + yieldNote + notes, start);
     }
 
     /** Idle for 3+ ticks, no new item for {@code ticks}, and no production menu or amount prompt waiting. */
+    /** Names (other than {@code product}) whose total went down from {@code before} to {@code after}. */
+    private static java.util.Set<String> decreased(List<Item> before, List<Item> after, String product) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (Item i : before) {
+            if (i.name().equalsIgnoreCase(product) || out.contains(i.name())) continue;
+            if (total(after, i.name()) < total(before, i.name())) out.add(i.name());
+        }
+        return out;
+    }
+
+    private static long total(List<Item> items, String name) {
+        long n = 0;
+        for (Item i : items) if (i.name().equalsIgnoreCase(name)) n += i.quantity();
+        return n;
+    }
+
     private boolean stoppedProducing(int lastChangeTick, int ticks) {
         return state.client().tick() - lastChangeTick >= ticks && state.client().idleTicks() >= 3
                 && !isOpen() && !dialogue.isInputOpen();

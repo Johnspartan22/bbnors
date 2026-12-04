@@ -107,6 +107,7 @@ public final class AdapterDiagnostic {
             sb.append("  input layer = ").append(input.map(Object::toString).orElse("missing")).append('\n');
             if (gc instanceof RuneLiteGameClient rl) {
                 sb.append("  interface structure (exact read vs id probing):\n").append(rl.interfaceReport());
+                sb.append("  client-thread bridge: ").append(rl.bridgeStats()).append('\n');
             }
             org.bbnors.api.model.InterfaceTree optionsTree = null;
             for (int g : open) {

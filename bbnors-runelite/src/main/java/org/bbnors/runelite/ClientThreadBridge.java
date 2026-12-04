@@ -28,44 +28,117 @@ import java.util.function.Supplier;
  * inside {@code onGameTick}, on the client thread.
  *
  * <p>If called on the client thread it runs inline (no deadlock).
+ *
+ * <p><b>No confident fallbacks</b> (Phase 4.1). A read that gets no answer used to return a
+ * default ({@code false}, {@code null}, an empty list), which callers could not tell from a real
+ * answer: a frozen client looked like "nothing selected" or "menu closed". Now every read returns
+ * a {@link BridgeRead}, and the {@code GameClient} methods throw
+ * {@link org.bbnors.api.model.ClientUnavailableException} when there is no answer. Reads are
+ * counted; {@link #stats()} is printed by the adapter diagnostic.
  */
 final class ClientThreadBridge {
 
-    private static final long TIMEOUT_MS = 1500;
+    static final long TIMEOUT_MS = 1500;
 
-    private final Client client;
-    private final ClientThread clientThread;
+    private final java.util.function.BooleanSupplier onClientThread;
+    private final java.util.function.Consumer<Runnable> invoker;
+    private final long timeoutMs;
+    private volatile boolean closed;
+
+    // Observability (Phase 4.1): every read is counted, and the last problem is kept for the diagnostic.
+    private final java.util.concurrent.atomic.AtomicLong okReads = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timeouts = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong failures = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong unavailable = new java.util.concurrent.atomic.AtomicLong();
+    private volatile String lastProblem = "";
 
     ClientThreadBridge(Client client, ClientThread clientThread) {
-        this.client = client;
-        this.clientThread = clientThread;
+        this(client::isClientThread, clientThread::invoke, TIMEOUT_MS);
     }
 
-    /** Runs {@code task} on the client thread and returns its result, or {@code fallback} on timeout/error. */
-    <T> T call(Supplier<T> task, T fallback) {
-        if (client.isClientThread()) {
-            return task.get();
+    /** For tests: how to tell "on the client thread", how to queue work onto it, and the timeout. */
+    ClientThreadBridge(java.util.function.BooleanSupplier onClientThread, java.util.function.Consumer<Runnable> invoker, long timeoutMs) {
+        this.onClientThread = onClientThread;
+        this.invoker = invoker;
+        this.timeoutMs = timeoutMs;
+    }
+
+    /**
+     * Runs {@code task} on the client thread and says how it went. A legitimate {@code null},
+     * {@code false} or empty answer is OK; a timeout, a failure inside the client, or a closed
+     * bridge is reported as such, never as a default value (Phase 4.1).
+     */
+    <T> BridgeRead<T> read(Supplier<T> task) {
+        if (closed) return count(BridgeRead.unavailable("bridge closed (plugin stopping)"));
+        if (onClientThread.getAsBoolean()) {
+            try {
+                return count(BridgeRead.ok(task.get()));
+            } catch (RuntimeException | Error t) {
+                return count(BridgeRead.failed(t));
+            }
         }
         CompletableFuture<T> f = new CompletableFuture<>();
-        clientThread.invoke(() -> {
-            try {
-                f.complete(task.get());
-            } catch (Throwable t) {
-                f.completeExceptionally(t);
-            }
-        });
         try {
-            return f.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            invoker.accept(() -> {
+                if (f.isDone()) return;   // timed out already: nobody is waiting, skip the work
+                try {
+                    f.complete(task.get());
+                } catch (Throwable t) {
+                    f.completeExceptionally(t);
+                }
+            });
+        } catch (RuntimeException e) {
+            return count(BridgeRead.unavailable("could not queue work on the client thread: " + e));
+        }
+        try {
+            return count(BridgeRead.ok(f.get(timeoutMs, TimeUnit.MILLISECONDS)));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for the client thread");
         } catch (TimeoutException e) {
-            // Client frozen / loading / minimised. Callers treat the fallback as "not available".
-            return fallback;
+            f.cancel(false);   // if the queued read reaches the client thread later, it is skipped
+            return count(BridgeRead.timeout(timeoutMs));
         } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            System.out.println("[bbnors] client-thread call failed: " + cause);
-            return fallback;
+            return count(BridgeRead.failed(e.getCause()));
         }
+    }
+
+    /** The answer to {@code task}; throws {@link org.bbnors.api.model.ClientUnavailableException} if there is none. */
+    <T> T call(Supplier<T> task) {
+        return read(task).orThrow();
+    }
+
+    /** From now on every read is UNAVAILABLE (plugin shutdown). */
+    void close() {
+        closed = true;
+    }
+
+    private <T> BridgeRead<T> count(BridgeRead<T> r) {
+        switch (r.status()) {
+            case OK -> okReads.incrementAndGet();
+            case TIMEOUT -> timeouts.incrementAndGet();
+            case FAILED -> failures.incrementAndGet();
+            case UNAVAILABLE -> unavailable.incrementAndGet();
+        }
+        if (!r.ok()) {
+            lastProblem = r.problem();
+            long problems = timeouts.get() + failures.get() + unavailable.get();
+            if (problems <= 3 || problems % 50 == 0) {
+                System.out.println("[bbnors] client-thread read #" + problems + " without an answer: " + r.problem());
+            }
+        }
+        return r;
+    }
+
+    long okReads() { return okReads.get(); }
+    long timeouts() { return timeouts.get(); }
+    long failures() { return failures.get(); }
+    long unavailableReads() { return unavailable.get(); }
+
+    /** One line for the diagnostic, e.g. "reads ok 1200, timeout 2, failed 0, unavailable 0; last: ...". */
+    String stats() {
+        String last = lastProblem.isEmpty() ? "" : "; last problem: " + lastProblem;
+        return "reads ok " + okReads.get() + ", timeout " + timeouts.get() + ", failed " + failures.get()
+                + ", unavailable " + unavailable.get() + last;
     }
 }

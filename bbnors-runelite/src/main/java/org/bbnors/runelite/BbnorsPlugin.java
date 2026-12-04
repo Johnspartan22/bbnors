@@ -243,6 +243,7 @@ public class BbnorsPlugin extends Plugin implements ScriptLauncher {
         tracker.reset();
         panel = null;
         apiLogPanel = null;
+        if (gameClient != null) gameClient.close();   // late script reads now fail loudly instead of hanging
         gameClient = null;
         registry = null;
         status = null;

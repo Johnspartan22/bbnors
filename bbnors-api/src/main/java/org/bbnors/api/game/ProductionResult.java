@@ -9,8 +9,10 @@ import org.bbnors.api.actions.ActionResult;
  * @param outcome   how the run ended
  * @param requested make-actions asked for ({@link Production#ALL} for "as many as possible")
  * @param produced  items gained (net increase of the produced item's count, never negative)
- * @param perAction items one make-action yields, inferred as the smallest increase observed (15
- *                  arrow shafts per log...); 0 if nothing was produced
+ * @param perAction items one make-action yields: as passed to {@code produce(..., perAction, ...)},
+ *                  else inferred as the smallest increase observed (15 arrow shafts per log...);
+ *                  0 if nothing was produced. An inferred yield from a single increase is
+ *                  ambiguous (see the PARTIAL reason)
  * @param reason    why it ended when not COMPLETED (refusal message, interruption, timeout...)
  * @param start     result of choosing the product and quantity
  */

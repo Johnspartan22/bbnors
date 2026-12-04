@@ -34,7 +34,7 @@ final class RuneLiteMenuModel implements MenuModel {
 
     @Override
     public boolean isOpen() {
-        return bridge.call(client::isMenuOpen, false);
+        return bridge.call(client::isMenuOpen);
     }
 
     @Override
@@ -58,7 +58,7 @@ final class RuneLiteMenuModel implements MenuModel {
                 row++;
             }
             return Collections.unmodifiableList(out);
-        }, Collections.emptyList());
+        });
     }
 
     @Override
@@ -71,7 +71,7 @@ final class RuneLiteMenuModel implements MenuModel {
             String action = top.getOption() != null ? stripTags(top.getOption()) : "";
             String target = top.getTarget() != null ? stripTags(top.getTarget()) : "";
             return Optional.of(new MenuEntry(action, target, null));
-        }, Optional.empty());
+        });
     }
 
     /** Strips colour tags like {@code <col=ff9040>Tree</col>} and collapses whitespace. */

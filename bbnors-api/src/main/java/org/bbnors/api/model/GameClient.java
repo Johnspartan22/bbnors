@@ -14,6 +14,11 @@ import java.util.Optional;
  * <p>Methods are called from script and engine threads; implementations must be thread-safe.
  * Lists may be snapshots. The {@link org.bbnors.api.game.GameState} wrapper caches entity lists
  * per game tick, so adapters do not need their own caching.
+ *
+ * <p>Live reads that cannot be answered (the client did not respond, the read failed, the client
+ * is shutting down) throw {@link ClientUnavailableException} rather than returning {@code false},
+ * {@code null} or an empty value that would look like a real answer (Phase 4.1; the RuneLite
+ * adapter does this for its client-thread reads).
  */
 public interface GameClient {
 
@@ -126,6 +131,24 @@ public interface GameClient {
      */
     default List<ChatMessage> chatMessages() {
         return List.of();
+    }
+
+    /**
+     * Whether this client can tell examine responses apart from other game messages
+     * ({@link #isExamineMessage}). Examine text arrives as {@link ChatMessage.Type#GAME}; without
+     * this, an unrelated game message cannot be ruled out, so {@code Inventory.examine} reports
+     * its text as unverified. Added in Phase 4.1; default {@code false}.
+     */
+    default boolean marksExamineMessages() {
+        return false;
+    }
+
+    /**
+     * True if {@code m} is the game's answer to an "Examine" (RuneLite: ITEM_EXAMINE, NPC_EXAMINE,
+     * OBJECT_EXAMINE). Only meaningful when {@link #marksExamineMessages()}; default {@code false}.
+     */
+    default boolean isExamineMessage(ChatMessage m) {
+        return false;
     }
 
     // ------------------------------------------------------------------ added 2026-12-02 (all optional)

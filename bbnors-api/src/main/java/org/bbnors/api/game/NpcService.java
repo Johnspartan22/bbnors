@@ -6,12 +6,14 @@ import org.bbnors.api.game.InventorySnapshot.InventoryDelta;
 import org.bbnors.api.model.ChatMessage;
 import org.bbnors.api.model.KnownInterface;
 import org.bbnors.api.model.Npc;
+import org.bbnors.api.model.Player;
 import org.bbnors.engine.InteractionEngine;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -112,6 +114,104 @@ public final class NpcService {
     /** A named, verifiable expectation about the inventory change. */
     public record Expectation(String description, Predicate<InventoryDelta> test) { }
 
+    /**
+     * What an NPC is expected to open when clicked, for {@link Flow#interact(String, String, Expect)}.
+     * Plain groups of known interfaces, nothing more: {@code OTHER} accepts any newly opened
+     * interface except the level-up box (the pre-4.1 behaviour, now an explicit choice).
+     */
+    public enum Expect {
+        DIALOGUE(KnownInterface.DIALOGUE_NPC, KnownInterface.DIALOGUE_PLAYER, KnownInterface.DIALOGUE_OPTIONS,
+                KnownInterface.DIALOGUE_SPRITE, KnownInterface.DIALOGUE_DOUBLE_SPRITE, KnownInterface.DIALOGUE_MESSAGE),
+        SHOP(KnownInterface.SHOP),
+        BANK(KnownInterface.BANK),
+        PRODUCTION(KnownInterface.MAKE_X, KnownInterface.SMITHING, KnownInterface.TANNING),
+        OTHER();
+
+        private final List<KnownInterface> kinds;
+
+        Expect(KnownInterface... kinds) {
+            this.kinds = List.of(kinds);
+        }
+
+        /** The known interfaces in this category (empty for OTHER: any interface). */
+        public List<KnownInterface> kinds() {
+            return kinds;
+        }
+    }
+
+    private static Expect inferredExpect(String action) {
+        if (action == null) return null;
+        return switch (action.toLowerCase(java.util.Locale.ROOT)) {
+            case "talk-to" -> Expect.DIALOGUE;
+            case "bank" -> Expect.BANK;
+            default -> null;
+        };
+    }
+
+    private static final Duration ANSWER_TIMEOUT = Duration.ofSeconds(8);
+    private static final Duration ANSWER_WALK_CAP = Duration.ofSeconds(20);
+
+    /**
+     * Clicks {@code action} on {@code npc} and judges the answer. Evidence (any interface opening)
+     * and proof (the expected kind of interface opening) are kept apart: see {@link Expect}.
+     */
+    private ActionResult answer(String npcName, String action, Npc npc, Expect expect) {
+        GameReaction before = GameReaction.capture(state);
+        Set<Integer> wanted = new java.util.HashSet<>();
+        if (expect != null) for (KnownInterface k : expect.kinds()) wanted.add(state.client().knownGroup(k));
+        String[] dialogueAtClick = {null};
+        Runnable mark = () -> {
+            before.markClick();
+            dialogueAtClick[0] = expect == Expect.DIALOGUE && dialogue.isOpen() ? dialogue.state().signature() : null;
+        };
+        if (!interactions.interact(npc, action, mark)) return ActionResult.rejected("'" + action + "' on " + npcName + " not accepted");
+        String[] proof = {null};
+        GameReaction.Observed[] refusal = {null};
+        List<Integer> evidence = new ArrayList<>();
+        long start = engine.clock().nanos();
+        long[] windowEnd = {start + ANSWER_TIMEOUT.toNanos()};
+        long capEnd = start + ANSWER_WALK_CAP.toNanos();
+        Awaits.until(engine, () -> {
+            long t = engine.clock().nanos();
+            GameReaction.Observed o = before.now();   // also folds the click's own tick into the baseline
+            if (o.refused()) {
+                refusal[0] = o;
+                return true;
+            }
+            List<Integer> opened = o.kind() == GameReaction.Kind.INTERFACE ? before.newGroups() : List.of();
+            int levelUp = state.client().knownGroup(KnownInterface.LEVEL_UP);
+            for (int g : opened) {
+                if (g == levelUp) continue;
+                if (expect == Expect.OTHER || wanted.contains(g)) {
+                    proof[0] = (expect == null ? "interface" : expect.name().toLowerCase(java.util.Locale.ROOT) + " interface") + " opened [" + g + "]";
+                    if (expect != null) return true;
+                }
+                if (!evidence.contains(g)) evidence.add(g);
+            }
+            if (expect == null && !evidence.isEmpty()) return true;   // evidence is all there can be
+            if (dialogueAtClick[0] != null && dialogue.isOpen() && !dialogue.state().signature().equals(dialogueAtClick[0])) {
+                proof[0] = "dialogue changed to '" + dialogue.text() + "'";
+                return true;
+            }
+            Player p = state.localPlayer();
+            if (p != null && p.moving() && t < capEnd) windowEnd[0] = Math.max(windowEnd[0], t + ANSWER_TIMEOUT.toNanos());
+            return t >= windowEnd[0];
+        }, ANSWER_WALK_CAP.plus(ANSWER_TIMEOUT).plusMillis(200), Duration.ofMillis(60));
+        long waited = (engine.clock().nanos() - start) / 1_000_000;
+        if (refusal[0] != null) return ActionResult.notVerified(refusal[0].detail(), action + " clicked");
+        if (expect != null && proof[0] != null) return ActionResult.verified(npcName + " responded: " + proof[0]);
+        if (expect == null && !evidence.isEmpty()) {
+            return new ActionResult(ActionResult.Status.ACCEPTED, "interface " + evidence + " opened, but no category was expected"
+                    + " for '" + action + "', so it is evidence, not proof (pass an Expect to verify)",
+                    npcName + " responded: interface opened " + evidence);
+        }
+        String what = expect == null ? "no dialogue or interface opened" : "no " + expect.name().toLowerCase(java.util.Locale.ROOT) + " interface opened";
+        String also = evidence.isEmpty() ? "" : "; other interface(s) opened instead: " + evidence;
+        List<String> ignored = before.ignored();
+        return ActionResult.notVerified(what + " within " + waited + " ms" + also
+                + (ignored.isEmpty() ? "" : "; ignored: " + String.join("; ", ignored)), action + " clicked");
+    }
+
     // ================================================================ flow
 
     public final class Flow {
@@ -155,26 +255,28 @@ public final class NpcService {
 
         // ------------------------------------------------ steps
 
-        /** Interacts with the nearest {@code npcName} (e.g. "Trade", "Talk-to", "Exchange"). VERIFIED when the game reacts. */
+        /**
+         * Interacts with the nearest {@code npcName} (e.g. "Trade", "Talk-to", "Exchange").
+         * The expected answer is inferred from the action: "Talk-to" expects a dialogue, "Bank"
+         * the bank; for anything else no category is known, so a newly opened interface is only
+         * <i>evidence</i> (ACCEPTED: the NPC answered with something), not proof that it is the
+         * right one. Use {@link #interact(String, String, Expect)} to get VERIFIED.
+         */
         public Flow interact(String npcName, String action) {
+            return interact(npcName, action, inferredExpect(action));
+        }
+
+        /**
+         * Interacts with the nearest {@code npcName}. VERIFIED only when an interface of the
+         * {@code expect}ed category opens after the click (a dialogue may also change its line, if
+         * one was already open); an unrelated interface, or the level-up box, does not count and
+         * is named in the reason. {@code null} = no expectation (see {@link #interact(String, String)}).
+         */
+        public Flow interact(String npcName, String action, Expect expect) {
             return step(action + " " + npcName, () -> {
                 Optional<Npc> npc = state.npcs().name(npcName).action(action).nearest();
                 if (npc.isEmpty()) return ActionResult.notAttempted("no '" + npcName + "' with action '" + action + "' nearby");
-                GameReaction before = GameReaction.capture(state);
-                if (!interactions.interact(npc.get(), action)) return ActionResult.rejected("'" + action + "' on " + npcName + " not accepted");
-                // The NPC answers with a dialogue or an interface (dialogues are interfaces too).
-                GameReaction.Observed[] seen = {null};
-                boolean ok = Awaits.until(engine, () -> {
-                    GameReaction.Observed o = before.now();
-                    if (o.refused() || o.kind() == GameReaction.Kind.INTERFACE) {
-                        seen[0] = o;
-                        return true;
-                    }
-                    return false;
-                }, Duration.ofSeconds(8));
-                if (ok && seen[0].refused()) return ActionResult.notVerified(seen[0].detail(), action + " clicked");
-                return ok ? ActionResult.verified(npcName + " responded: " + seen[0].detail())
-                        : ActionResult.notVerified("no dialogue or interface opened within 8000 ms", action + " clicked");
+                return answer(npcName, action, npc.get(), expect);
             });
         }
 
