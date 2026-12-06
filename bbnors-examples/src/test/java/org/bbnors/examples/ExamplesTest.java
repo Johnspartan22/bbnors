@@ -1,6 +1,9 @@
 package org.bbnors.examples;
 
+import org.bbnors.api.model.GameObject;
+import org.bbnors.api.model.Tile;
 import org.bbnors.api.script.ScriptRunner;
+import org.bbnors.api.sim.SimulatedGame;
 import org.bbnors.api.sim.Simulation;
 import org.junit.Test;
 
@@ -16,6 +19,37 @@ public class ExamplesTest {
         assertEquals(7, r.discover(getClass().getClassLoader()));
         assertEquals(java.util.List.of("api-smoke", "chickens", "goblins", "interface-probe", "stats-probe", "web-recorder", "woodcutter"), r.ids());
         assertTrue(r.create("woodcutter") instanceof Woodcutter);
+    }
+
+    @Test
+    public void woodcutterSkipsATreeTheGameSaysItCannotReach() {
+        Simulation sim = Simulation.create(11);
+        Tile refused = new Tile(SimulatedGame.BASE_X + 14, SimulatedGame.BASE_Y + 20);
+        sim.game().refuseReach(refused);   // nearest by every measure, but the game says "I can't reach that!"
+        sim.game().setPlayerTile(new Tile(SimulatedGame.BASE_X + 12, SimulatedGame.BASE_Y + 20));
+        ScriptRunner r = sim.runner(new Woodcutter());
+        r.runInline(60);
+        assertEquals(0, r.errors());
+        GameObject tree = sim.context().objects().name("Tree").where(t -> t.tile().equals(refused)).first().orElseThrow();
+        assertTrue("the refused tree is being skipped", sim.context().walking().isMarkedUnreachable(tree));
+        assertTrue("it chopped other trees instead: " + sim.game().inventory(),
+                sim.game().inventory().stream().anyMatch(i -> i.name().equals("Logs")) || sim.game().itemsBanked() > 0);
+    }
+
+    @Test
+    public void woodcutterIgnoresAFencedInTree() {
+        Simulation sim = Simulation.create(12);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                if (dx != 0 || dy != 0) sim.game().setBlocked(new Tile(SimulatedGame.BASE_X + 14 + dx, SimulatedGame.BASE_Y + 20 + dy), true);
+            }
+        }
+        sim.game().setPlayerTile(new Tile(SimulatedGame.BASE_X + 11, SimulatedGame.BASE_Y + 20));
+        ScriptRunner r = sim.runner(new Woodcutter());
+        r.runInline(60);
+        assertEquals(0, r.errors());
+        assertTrue("it chopped reachable trees: " + sim.game().inventory(),
+                sim.game().inventory().stream().anyMatch(i -> i.name().equals("Logs")) || sim.game().itemsBanked() > 0);
     }
 
     @Test

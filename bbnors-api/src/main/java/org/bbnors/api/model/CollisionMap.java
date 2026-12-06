@@ -18,4 +18,14 @@ public interface CollisionMap {
         }
         return true;
     }
+
+    /**
+     * True if a wall, fence or closed door stands on the edge between tile (x, y) and its
+     * orthogonal neighbour (x + dx, y + dy), so nothing on one tile can reach the other across it
+     * (even when the neighbour is blocked anyway, e.g. by a tree). Default: no walls (a map that
+     * models obstacles as whole blocked tiles only).
+     */
+    default boolean wallBetween(int x, int y, int plane, int dx, int dy) {
+        return false;
+    }
 }

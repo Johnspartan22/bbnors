@@ -37,6 +37,7 @@ final class RuneLiteGameObject implements GameObject, RuneLiteEntity {
     private final int cachedId;
     private final String cachedName;
     private final Tile cachedTile;
+    private final org.bbnors.api.model.Area cachedFootprint;
     private final List<String> cachedActions;
     private final Shape clickbox;
     private final Rectangle viewport;
@@ -51,6 +52,7 @@ final class RuneLiteGameObject implements GameObject, RuneLiteEntity {
 
         WorldPoint wp = obj.getWorldLocation();
         this.cachedTile = wp != null ? new Tile(wp.getX(), wp.getY(), wp.getPlane()) : new Tile(0, 0, 0);
+        this.cachedFootprint = footprintOf(obj, client, cachedTile);
 
         ObjectComposition comp = client.getObjectDefinition(obj.getId());
         ObjectComposition impostor = null;
@@ -95,6 +97,29 @@ final class RuneLiteGameObject implements GameObject, RuneLiteEntity {
     @Override
     public List<String> actions() {
         return cachedActions;
+    }
+
+    @Override
+    public org.bbnors.api.model.Area footprint() {
+        return cachedFootprint;
+    }
+
+    /**
+     * Tiles covered: for a {@link net.runelite.api.GameObject} its scene min location and size
+     * (a 2×2 tree covers four tiles; its world location is not necessarily its south-west
+     * corner); walls, decorations and ground objects cover their own tile.
+     */
+    static org.bbnors.api.model.Area footprintOf(TileObject obj, Client client, Tile tile) {
+        if (obj instanceof net.runelite.api.GameObject go) {
+            net.runelite.api.Point min = go.getSceneMinLocation();
+            net.runelite.api.WorldView wv = client.getTopLevelWorldView();
+            int sx = Math.max(1, go.sizeX()), sy = Math.max(1, go.sizeY());
+            if (min != null && wv != null) {
+                int x = wv.getBaseX() + min.getX(), y = wv.getBaseY() + min.getY();
+                return new org.bbnors.api.model.Area(x, y, x + sx - 1, y + sy - 1, tile.plane());
+            }
+        }
+        return new org.bbnors.api.model.Area(tile.x(), tile.y(), tile.x(), tile.y(), tile.plane());
     }
 
     @Override

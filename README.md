@@ -96,9 +96,9 @@ public final class Woodcutter extends TaskScript {
 
 Run it deterministically: `Simulation.create(42).runner(new Woodcutter()).runInline(500)`.
 
-**Test note:** 284 tests in total. One of them, `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`,
+**Test note:** 295 tests in total. One of them, `MotionTest.betaTimingPeaksEarlierThanMinimumJerk`,
 is a known failure in the movement module, which the interaction-API work does not touch, so a
-plain `./gradlew build` currently fails on it. The other 283 pass. `-PskipKnownMotionFailure`
+plain `./gradlew build` currently fails on it. The other 294 pass. `-PskipKnownMotionFailure`
 excludes exactly that one test method (it is not run); the other 18 motion tests still run. `bbnors-runelite` tests need
 the RuneLite artifacts from `repo.runelite.net`. Details in [TESTING](docs/TESTING.md).
 

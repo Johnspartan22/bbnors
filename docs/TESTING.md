@@ -5,8 +5,8 @@
 ./gradlew :bbnors-api:test         # the interaction API
 ```
 
-**284 tests** as of Phase 4.2 (2026-12-04; Phase 4 + 4.1 committed in
-`a35f9995f7e070b95bee809118528cfc5d14a9ff`, Phase 4.2 in the commit after it). **283 pass, 0
+**295 tests** after the reachability fix (2026-12-06; Phase 4 + 4.1 are in
+`a35f9995f7e070b95bee809118528cfc5d14a9ff`, Phase 4.2 in `2cdcbb7`, which had 284). **294 pass, 0
 skipped, 1 known failure**: `MotionTest.betaTimingPeaksEarlierThanMinimumJerk` in
 `bbnors-motion`, which the interaction-API work does not touch. A plain `./gradlew build` stops
 on it, as it should. `./gradlew build -PskipKnownMotionFailure` excludes **exactly that one test
@@ -22,10 +22,10 @@ RuneLite client. Only the first two exist so far.
 | core | 8 | pass |
 | motion | 19 | 18 pass, 1 known failure |
 | engine | 28 | pass |
-| api | 176 | pass (5 consecutive runs) |
+| api | 183 | pass (5 consecutive runs) |
 | lab | 7 | pass |
-| examples | 7 | pass |
-| runelite | 39 | pass against the RuneLite API classes (API/mock, no live client; 5 consecutive runs) |
+| examples | 9 | pass |
+| runelite | 41 | pass against the RuneLite API classes (API/mock, no live client) |
 
 **What these tests prove and what they don't.** Everything in `bbnors-api` and `bbnors-examples`
 runs against `SimulatedGame`. The adapter tests run against RuneLite API types with mocked
@@ -178,6 +178,22 @@ Run against the committed `a35f999` code (extracted with `git archive`) before t
 items or slots, arriving on a later tick, still counts as proof; chat is judged by its tick stamp,
 which assumes the client stamps it with the tick it belongs to (live check V1); a read that
 times out *while* already running on the client thread completes there and its answer is dropped.
+
+## Reachability fix (2026-12-06)
+
+Reported in the live client: the woodcutter sometimes opened a nearby trapdoor or door instead of
+the gate in the way, and kept clicking a tree the game answered "I can't reach that!" for.
+
+| Test | On `2cdcbb7` | Defect |
+|---|---|---|
+| `ReachabilityTest.theGateThatBlocksTheWayIsOpenedNotANearbyTrapdoor` | failed: opened `[Trapdoor, Gate]` | doors chosen by name *containing* "door" (so "Trapdoor") and straight-line detour, not by whether they block the way |
+| `ReachabilityTest.noDoorIsOpenedWhenTheWayIsAlreadyClear` | failed | a door was opened although the way round was open |
+| `ExamplesTest.woodcutterIgnoresAFencedInTree` | failed: 0 logs in 60 loops | trees chosen by straight-line distance: stuck on a fenced-in tree |
+| `ExamplesTest.woodcutterSkipsATreeTheGameSaysItCannotReach` | failed: 0 logs in 60 loops | "I can't reach that!" ignored: the same tree clicked forever |
+| `ReachabilityTest` (5 others), `AdapterIntegrationTest.wallFlags…`, `…Footprint…` | new API | walking distance, skipping marked targets, the message, walls between tiles, multi-tile footprints |
+
+Not live-validated: RuneLite's footprint (`getSceneMinLocation`, `sizeX/Y`) and wall flags are used
+as documented by the API; check in game that trees next to fences are skipped or reached correctly.
 
 ## Setup script
 

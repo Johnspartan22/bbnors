@@ -65,6 +65,18 @@ final class RuneLiteCollisionMap implements CollisionMap {
         return (dst & dirFlag(-dx, 0)) == 0 && (dst & dirFlag(0, -dy)) == 0;
     }
 
+    /** A wall flag on either side of the edge between (x, y) and its orthogonal neighbour. */
+    @Override
+    public boolean wallBetween(int x, int y, int plane, int dx, int dy) {
+        if (Math.abs(dx) + Math.abs(dy) != 1) return false;
+        RuneLiteGameClient.SceneInfo s = gameClient.sceneInfo();
+        if (s == null) return false;
+        int src = flag(s, x, y, plane);
+        int dst = flag(s, x + dx, y + dy, plane);
+        if (src == -1 || dst == -1) return false;
+        return (src & dirFlag(dx, dy)) != 0 || (dst & dirFlag(-dx, -dy)) != 0;
+    }
+
     private static int dirFlag(int dx, int dy) {
         if (dx == 0 && dy == 1) return CollisionDataFlag.BLOCK_MOVEMENT_NORTH;
         if (dx == 0 && dy == -1) return CollisionDataFlag.BLOCK_MOVEMENT_SOUTH;

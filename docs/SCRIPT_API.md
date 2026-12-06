@@ -2,9 +2,14 @@
 
 > **Audience:** LLMs and developers writing bbnors scripts.  
 > **Java version:** 21  
-> **Last updated:** 2026-11-29 (rev 2: live valid(), idleTicks, banking amounts, web walking, manifest fields)  
+> **Last updated:** 2026-12-06 (rev 3: Phase 2a–4.2 APIs: action results, item selection and use-on,
+> stats, chat, interfaces, dialogue, production, NPC services, conditions, timers, examine)  
 > **Framework author:** notkashez  
 > **Live editing:** write and run scripts without rebuilding in the Script Lab — see `SCRIPT_LAB.md`.
+
+> ⚠️ **Live-client status:** everything added in rev 3 is tested against the simulator and the
+> RuneLite API classes, **not yet in the live game**. If a call behaves differently in game,
+> that is a bug to report: see the live checklist in `TESTING.md`.
 
 ---
 
@@ -211,6 +216,65 @@ Override `status()` in your script (or call `ctx.status("Banking")`) to show a l
 
 Every script callback receives a `ScriptContext ctx`. This is your gateway to everything.
 
+| Area | Call | Section |
+|---|---|---|
+| world entities | `ctx.npcs()`, `objects()`, `players()`, `groundItems()`, `player()` | Entity Queries |
+| clicking things | `ctx.interact(entity, "Action")` | Interacting |
+| inventory / bank / equipment | `ctx.inventory()`, `bank()`, `equipment()` | Inventory, Banking |
+| using items on things | `ctx.inventory().useOnItem/useOnNpc/useOnObject` | Item Selection and Use-On |
+| skills, HP, prayer, run | `ctx.stats()` | Stats |
+| chat history | `ctx.chat()` | Chat |
+| any interface | `ctx.interfaces()` | Interfaces and Widget Trees |
+| NPC dialogue | `ctx.dialogue()` | Dialogue |
+| Make-X, tanner, smithing | `ctx.production()` | Production |
+| NPC services (tanner, exchanges, shops) | `ctx.services()` | NPC Service Flows |
+| waiting on game state | `ctx.conditions()`, `ctx.waitFor(...)`, `ctx.waitUntil(...)` | Conditions, Waiting |
+| timers | `ctx.timers()` | Timers |
+| walking | `ctx.walking()`, `ctx.web()` | Walking |
+
+### Reading action results (`ActionResult`)
+
+Newer API methods (rev 3) return an `ActionResult` instead of a `boolean`, so you can tell
+**"I clicked it"** apart from **"the game confirmed it worked"**:
+
+| Status | `attempted()` | `accepted()` | `verified()` | Meaning |
+|---|---|---|---|---|
+| `NOT_ATTEMPTED` | ✗ | ✗ | ✗ | nothing was clicked (item missing, NPC not found...) |
+| `REJECTED` | ✓ | ✗ | ✗ | the click didn't go through (menu entry not found, mis-click) |
+| `ACCEPTED` | ✓ | ✓ | ✗ | clicked, and the game answered, but **nothing proved the result** (e.g. only a message or an animation) |
+| `NOT_VERIFIED` | ✓ | ✓ | ✗ | clicked, but the game refused ("Nothing interesting happens.") or did nothing |
+| `VERIFIED` | ✓ | ✓ | ✓ | the game state confirms it: the items changed, or the expected interface opened |
+
+```java
+ActionResult r = ctx.inventory().useOnItem("Knife", "Logs");
+if (r.verified()) {
+    // proven: e.g. the Make-X menu opened
+} else {
+    ctx.log().warn("use failed: " + r);   // toString() shows status, reason and detail
+}
+r.status();   // the enum above
+r.reason();   // why it is not VERIFIED ("" when it is)
+r.detail();   // what was observed ("interface opened [270]", the examine text, ...)
+```
+
+`success()` is the same as `verified()`. **Only `VERIFIED` is proof.** Treat `ACCEPTED` as
+"probably happened, check before relying on it", and don't blindly retry a `NOT_VERIFIED` that
+says the player was *still walking* (the use may still happen).
+
+**`ClientUnavailableException`** (`org.bbnors.api.model`): if the RuneLite client thread doesn't
+answer a read (frozen, loading, minimised, shutting down), API calls throw this instead of
+returning a made-up `false`/empty answer. It's unchecked; the action is recorded as failed. If you
+want to ride out short freezes, catch it and back off:
+
+```java
+try {
+    ctx.inventory().select("Knife");
+} catch (ClientUnavailableException e) {
+    ctx.log().warn("client not answering (" + e.kind() + "): " + e.getMessage());
+    return 2000;   // try again in 2 s
+}
+```
+
 ### Entity Queries
 
 ```java
@@ -290,6 +354,56 @@ ctx.inventory().dropAllExcept("Bronze axe")
 
 The inventory is the snapshot from the last game tick: right after a click the item is still listed. Use the `...AndWait` variants or `waitForChange(before, timeout)` before the next action on the same item.
 
+### Item Selection and Use-On
+
+```java
+ctx.inventory().select("Knife")                     // → ActionResult, VERIFIED when the item is selected
+ctx.inventory().deselect()                          // clicks the selected item again
+ctx.inventory().selected()                          // → Optional<Item>
+ctx.inventory().hasSelection() / isSelected("Knife")
+
+ctx.inventory().useOnItem("Knife", "Logs")          // → ActionResult (also by id, or Item objects)
+ctx.inventory().useOnNpc("Oak logs", phials)        // noted or unnoted, first match
+ctx.inventory().useOnNpc("Oak logs", true, phials)  // true = the noted stack specifically
+ctx.inventory().useOnObject("Copper ore", furnace)
+ctx.inventory().useOn(itemId, entity)               // any entity, by item id
+```
+
+How a use-on is judged:
+
+- **VERIFIED** only on proof: the two items' slots or counts changed, or an interface opened
+  (Make-X, a dialogue...). The level-up box never counts.
+- **ACCEPTED** if the game answered but didn't prove anything: a message naming the items, or
+  an animation (while you're not being hit).
+- **NOT_VERIFIED** on a refusal ("Nothing interesting happens.", "You can't...") or no reaction.
+  The reason lists any unrelated evidence that was ignored (other messages, other slots).
+- Walking to the target extends the wait (up to a cap).
+- A leftover selection is cleared afterwards.
+
+⚠️ Don't start a second use-on with the **same items** while the first is unresolved: a late
+answer to the first can be counted for the second.
+
+The older `use("Tinderbox", "Logs")` / `useOn("Bones", altar)` still exist and return `boolean`
+(click only, no verification).
+
+**Noted items:**
+
+```java
+ctx.inventory().firstNoted("Oak logs") / firstUnnoted("Oak logs")   // → Optional<Item>
+ctx.inventory().countNoted("Oak logs") / countUnnoted("Oak logs")
+item.noted() / item.stackable()
+```
+
+**Examine:**
+
+```java
+ActionResult r = ctx.inventory().examine("Logs");   // VERIFIED, detail = the examine text
+Optional<String> text = ctx.inventory().examineText("Logs");
+```
+
+Examine picks the game's actual examine answer, not just the first chat line, so a ring
+shattering at the same moment won't be returned as the text.
+
 ### Banking
 
 ```java
@@ -324,6 +438,222 @@ Equipment.BODY, Equipment.SHIELD, Equipment.LEGS, Equipment.HANDS,
 Equipment.FEET, Equipment.RING, Equipment.AMMO
 ```
 
+### Stats
+
+```java
+ctx.stats().known()                     // false until the first game tick has been read
+ctx.stats().base(Skill.MINING)          // real level from XP
+ctx.stats().current(Skill.ATTACK)       // with boosts/drains (= boosted())
+ctx.stats().boost(Skill.STRENGTH)       // current - base (negative when drained)
+ctx.stats().isBoosted(s) / isDrained(s)
+ctx.stats().xp(Skill.WOODCUTTING)
+ctx.stats().hasLevel(Skill.SMITHING, 15)
+ctx.stats().combatLevel()
+
+ctx.stats().hp() / maxHp() / hpPercent() / hpMissing()
+ctx.stats().prayer() / maxPrayer() / prayerPercent()
+ctx.stats().runEnergy() / runEnabled() / staminaActive()
+ctx.stats().specialPercent() / weight() / world()
+ctx.stats().poisoned() / venomed() / poisonedOrVenomed() / poisonImmune() / venomImmune()
+```
+
+`Skill` (`org.bbnors.api.model.Skill`) has every skill, including `SAILING`.
+
+### Chat
+
+```java
+long mark = ctx.chat().mark();                           // remember "now"
+// ... do something ...
+ctx.chat().since(mark)                                   // → List<ChatMessage> newer than the mark
+ctx.chat().gameSince(mark, "you get some", "you mine")   // a GAME message containing any of these?
+ctx.chat().firstGameSince(mark, "you need")              // → Optional<ChatMessage>
+ctx.chat().lastGame()                                    // newest server message
+ctx.chat().lastMatching(Pattern.compile("You have \\d+ charges"))
+ctx.chat().messages()                                    // the last ~100, oldest first
+```
+
+`ChatMessage`: `text()`, `type()` (`GAME`, `PUBLIC`, `PRIVATE`, `CLAN`, `TRADE`, `OTHER`), `sender()`,
+`tick()`, `seq()`, `contains("text")`. Only `GAME` messages come from the server. Player chat,
+broadcasts and the login welcome message are never `GAME`.
+
+### Conditions and WaitResult
+
+Named, reusable wait conditions. The name shows up in timeout reasons, so failures explain
+themselves.
+
+```java
+WaitResult w = ctx.waitFor(ctx.conditions().xpGained(Skill.MINING), Duration.ofSeconds(6));
+if (w.met()) { ... } else { ctx.log().warn(w.reason()); }   // e.g. "timed out after 6000 ms waiting for: 1+ xp gained in Mining"
+
+// combine
+Condition done = ctx.conditions().itemProduced("Copper ore", 1)
+        .or(ctx.conditions().idleFor(3))
+        .or(ctx.conditions().chatContains("no ore"));
+ctx.waitFor(done, Duration.ofSeconds(20));
+
+// your own
+Condition rockGone = Condition.of("rock depleted", () -> !rock.valid());
+```
+
+Built in (`ctx.conditions().…`):
+
+| Group | Conditions |
+|---|---|
+| stats | `xpGained(skill)`, `xpGained(skill, amount)`, `hpChanged()`, `hpAtMostPercent(p)`, `statsChanged()`, `boostedLevel(skill, test, desc)` |
+| player | `idle()`, `idleFor(ticks)`, `animating()`, `moving()`, `at(tile)` |
+| inventory | `inventoryChanged()`, `inventoryCountChanged(name)`, `inventoryCount(name, test, desc)`, `itemProduced(name, amount)`, `itemPresent(name)`, `itemGone(name)` |
+| interfaces | `interfaceOpen(group or KnownInterface)`, `interfaceClosed(...)`, `dialogueOpen()`, `dialogueClosed()`, `dialogueAdvanced()`, `dialogueOptionsShown()` |
+| world | `objectGone(object)`, `gone(entity)`, `npcNearby(name, radius)`, `npcValid(npc)` |
+| other | `chatContains(fragments...)`, `ticksPassed(n)` |
+
+`WaitResult`: `met()`, `timedOut()`, `elapsedMs()`, `description()`, `reason()`.
+
+### Timers
+
+```java
+ctx.timers().start("break", Duration.ofMinutes(45));
+ctx.timers().startTicks("respawn", 50);          // game ticks (600 ms each)
+ctx.timers().expired("break")                    // → boolean
+ctx.timers().remaining("break")                  // → Duration
+ctx.timers().remainingTicks("respawn")
+ctx.timers().elapsed("break")
+ctx.timers().reset("break") / stop("break") / remove("break")
+```
+
+### Interfaces and Widget Trees
+
+Works with any interface, not only the known ones.
+
+```java
+ctx.interfaces().open()                              // → Set<Integer> open group ids
+ctx.interfaces().isOpen(KnownInterface.BANK)         // or isOpen(groupId)
+ctx.interfaces().waitOpen(KnownInterface.SHOP, Duration.ofSeconds(3))   // → WaitResult
+ctx.interfaces().waitClosed(groupId, Duration.ofSeconds(3))
+
+// find widgets
+Optional<WidgetNode> w = ctx.interfaces().query(KnownInterface.SHOP)
+        .name("Bronze pickaxe").action("Buy 1").visible().first();
+ctx.interfaces().queryOpen().textContains("Click here to continue").first();
+
+// click them (moves the mouse, checks the action, uses the menu if needed)
+ActionResult r = ctx.interfaces().click(w.get(), "Buy 1");
+ctx.interfaces().clickAndWait(w.get(), "Buy 1", ctx.conditions().itemPresent("Bronze pickaxe"), Duration.ofSeconds(3));
+```
+
+`WidgetQuery` filters: `group`, `id`, `child`, `index`, `parent`, `type`, `text`,
+`textContains`, `name`, `nameContains`, `label`, `labelContains`, `action`, `actionContains`,
+`itemId`, `hasItem`, `spriteId`, `visible`, `clickable`, `where(...)`. Terminals: `list()`,
+`first()`, `count()`, `exists()`, `labels()`.
+
+`WidgetNode`: `text()`, `plainText()` (colour tags removed), `name()`, `actions()`, `itemId()`,
+`itemQuantity()`, `bounds()`, `visible()`, `clickable()`, `children()`, `descendants()`.
+
+`KnownInterface`: `DIALOGUE_NPC`, `DIALOGUE_PLAYER`, `DIALOGUE_OPTIONS`, `DIALOGUE_SPRITE`,
+`DIALOGUE_DOUBLE_SPRITE`, `DIALOGUE_MESSAGE`, `LEVEL_UP`, `CHATBOX`, `MAKE_X`, `SMITHING`,
+`TANNING`, `SHOP`, `BANK`, `INVENTORY`.
+
+The probe script `interface-probe` prints every open interface's widget tree to the console,
+which is the easiest way to find what to query.
+
+### Dialogue
+
+```java
+ctx.dialogue().isOpen()
+ctx.dialogue().type()                 // NONE, NPC, PLAYER, OPTIONS, SPRITE, DOUBLE_SPRITE, MESSAGE, LEVEL_UP, INPUT
+ctx.dialogue().speaker() / text() / options()
+ctx.dialogue().canContinue() / hasOption("Yes") / isInputOpen()
+
+ctx.dialogue().continueDialogue()                         // → ActionResult (one step)
+ctx.dialogue().continueUntilOptions(Duration.ofSeconds(10))
+ctx.dialogue().select("Yes please.")                      // exact (case-insensitive), else first containing it
+ctx.dialogue().select(2)                                  // by position (1-based)
+ctx.dialogue().continueUntilClosed(Duration.ofSeconds(15))
+ctx.dialogue().enterAmount(27)                            // "Enter amount:" prompt
+ctx.dialogue().enterText("hello")
+
+ctx.dialogue().waitForOpen(d) / waitForClose(d) / waitForOptions(d) / waitForChange(d)   // → WaitResult
+```
+
+### Production (Make-X, tanner, smithing)
+
+Open the interface first (e.g. `useOnItem("Knife", "Logs")`), then:
+
+```java
+ctx.production().waitOpen(Duration.ofSeconds(2))           // → WaitResult
+ctx.production().options()                                 // → List<Option>: label(), itemId(), actions()
+ctx.production().option("Arrow shafts")
+
+// fire and forget
+ctx.production().make("Arrow shafts", 5)                   // → ActionResult (Production.ALL for all)
+
+// make AND follow the run to the end
+ProductionResult p = ctx.production().produce("Arrow shafts", 5, "Arrow shaft", Duration.ofSeconds(60));
+p.outcome();     // COMPLETED, PARTIAL, INTERRUPTED, TIMED_OUT, NOTHING_PRODUCED, NOT_STARTED
+p.produced();    // items actually made by this run
+p.actions();     // make-actions done
+p.reason();      // why it isn't COMPLETED
+p.completed();   // outcome == COMPLETED
+
+// when the game makes everything in one go (tanner), say how many per action:
+ctx.production().produce("Soft leather", 5, "Leather", 1, Duration.ofSeconds(15));
+```
+
+The arguments are the **product label** as shown in the menu ("Arrow shafts"), then the
+**item name** that appears in your inventory ("Arrow shaft").
+
+What each outcome means:
+
+| Outcome | When |
+|---|---|
+| `COMPLETED` | the requested number of actions happened. For `ALL`: a material **ran out** |
+| `PARTIAL` | stopped early (out of materials, a refusal...). For `ALL`: stopped with materials left |
+| `INTERRUPTED` | a level-up, another interface, moving, or being attacked stopped it |
+| `TIMED_OUT` | still going when the timeout ran out |
+| `NOTHING_PRODUCED` | started but made none. Burnt/failed attempts are counted in the reason |
+| `NOT_STARTED` | the product or amount couldn't be chosen, or nothing started |
+
+Items gained from anywhere else (a pickup, a trade) are never counted as produced.
+`makeAndWait(...)` is the `ActionResult` version (`VERIFIED` only when `COMPLETED`).
+
+### NPC Service Flows
+
+A small builder for multi-step NPC interactions: checks requirements, runs the steps, and
+verifies the inventory change at the end.
+
+```java
+NpcService.Result r = ctx.services().flow("tan hides")
+        .requireItem("Cowhide", 1)
+        .requireItem("Coins", 5)
+        .interact("Ellis", "Trade", NpcService.Expect.PRODUCTION)
+        .produce("Soft leather", Production.ALL)
+        .expectGain("Leather", 1)
+        .expectLoss("Cowhide", 1)
+        .run(Duration.ofSeconds(20));
+
+if (!r.success()) ctx.log().warn(r.reason());   // which requirement / step / expectation failed
+r.delta().gained("Leather");                     // what actually changed
+r.steps();                                       // each step's ActionResult
+```
+
+Steps: `interact(npc, action[, Expect])`, `useItemOn(item, noted, npc)`, `selectOption(text)`,
+`continueDialogue()`, `enterAmount(n)`, `waitForInterface(KnownInterface)`,
+`produce(product, quantity)`, `clickInterface(known, label, action)`,
+`step(name, () -> ActionResult)`.
+
+Requirements: `requireFreeSlots(n)`, `requireItem(name, count)`, `requireItem(name, noted, count)`,
+`require(description, () -> boolean)`.
+
+Expectations: `expectGain(...)`, `expectLoss(...)`, `expectAnyChange()`, `expect(...)`,
+`failOnMessage("You can't afford")`.
+
+**`NpcService.Expect`**: what an NPC should open when clicked: `DIALOGUE`, `SHOP`, `BANK`,
+`PRODUCTION`, or `OTHER` (any interface).
+
+- With an `Expect`, the step is `VERIFIED` only when that kind of interface opens.
+- `"Talk-to"` expects `DIALOGUE` and `"Bank"` expects `BANK` automatically.
+- Any other action without an `Expect` gives `ACCEPTED` (something opened, but nothing said
+  what should). Flows still continue on `ACCEPTED`.
+
 ### Walking (local + web)
 
 ```java
@@ -334,12 +664,29 @@ ctx.walking().walkTo(Area.around(tile, 4))
 ctx.walking().reachable(tile)                               // local A* path exists right now?
 ctx.walking().path(tile)                                    // → List<Tile> local A* path
 ctx.walking().step(tile)                                    // one minimap click
-ctx.walking().openDoorTowards(tile)                         // open the door/gate in the way
+ctx.walking().openDoorTowards(tile)                         // open the door/gate that actually blocks the way to tile
 ctx.walking().setAutoRun(false)                             // run is toggled on automatically by default
 
 ctx.web().nearestBank()                                     // → Optional<Place>
 ctx.web().route(tile)                                       // planned web route (debug)
 ```
+
+**Reaching targets (walking distance, not straight line):**
+
+```java
+ctx.walking().nearestReachable(ctx.objects().name("Copper rocks").action("Mine"))   // → Optional, by walking distance
+ctx.walking().reachDistance(rock)            // steps to a tile you can use it from; -1 = blocked (fence, wall, closed gate)
+ctx.walking().canReach(rock)
+long mark = ctx.chat().mark();               // before the click...
+ctx.walking().unreachableSince(mark)         // ...true after "I can't reach that!"
+ctx.walking().markUnreachable(rock, Duration.ofMinutes(2))   // nearestReachable skips it until then
+ctx.walking().isMarkedUnreachable(rock) / clearUnreachable()
+```
+
+`nearest()` on a query measures a straight line, so a rock or tree just behind a fence counts as
+"closest". `nearestReachable` measures the actual walk, and a target counts only if you can stand
+next to it with no wall or fence in between. Doors: `walkTo` opens only a door or gate that
+separates you from the destination. Trapdoors and unrelated doors are never chosen.
 
 **Local vs web:** the client only loads ~104×104 tiles around you. If the destination is loaded and reachable, `walkTo` uses local A* (minimap clicks, recomputed each step, opens doors when stuck). Otherwise it uses the **web walker**: a graph of road waypoints (`bbnors-api/src/main/resources/org/bbnors/api/web/f2p.web`) covering Lumbridge (incl. the upstairs bank via the staircase), Draynor, Port Sarim, Rimmington, Falador, Barbarian Village, Edgeville, the GE and Varrock. It walks leg by leg to the furthest loaded web node, uses stairs on the way, and finishes with a local walk.
 
@@ -532,6 +879,19 @@ import org.bbnors.api.model.Tile;
 import org.bbnors.api.model.Area;
 import org.bbnors.api.model.Entity;
 
+// Results, conditions, services
+import org.bbnors.api.actions.ActionResult;
+import org.bbnors.api.game.Condition;
+import org.bbnors.api.game.WaitResult;
+import org.bbnors.api.game.Production;          // Production.ALL
+import org.bbnors.api.game.ProductionResult;
+import org.bbnors.api.game.NpcService;          // flows, NpcService.Expect
+import org.bbnors.api.model.Skill;
+import org.bbnors.api.model.ChatMessage;
+import org.bbnors.api.model.KnownInterface;
+import org.bbnors.api.model.WidgetNode;
+import org.bbnors.api.model.ClientUnavailableException;
+
 // Game helpers
 import org.bbnors.api.game.Equipment;           // for slot constants
 import org.bbnors.api.game.Bank;                // Bank.ALL, Bank.ALL_BUT_ONE
@@ -557,6 +917,9 @@ See `bbnors-examples/src/main/java/org/bbnors/examples/`:
 - **GoblinBurier** (TreeScript) — same fight logic, `interactAndWait("Bones", "Bury", ...)`.
 - **Woodcutter** (TaskScript) — chop until the tree turns into a stump, `bank().openNearest()`, `depositAllExcept(axes)`, walk back home.
 - **WebRecorder** (raw Script) — records web roads while you walk.
+- **ApiSmoke** (`api-smoke`) — exercises selection, use-on, examine and production; prints a summary.
+- **InterfaceProbe** (`interface-probe`) — prints open interfaces, dialogue state and production options.
+- **StatsProbe** — prints stats and chat.
 
 ## Common Patterns
 
@@ -607,6 +970,51 @@ if (ctx.inventory().isFull()) {
 ctx.inventory().interactAndWait("Bones", "Bury", Duration.ofSeconds(3));
 ```
 
+### Fletch with a knife (use-on + production)
+```java
+if (ctx.inventory().useOnItem("Knife", "Logs").verified()
+        && ctx.production().waitOpen(Duration.ofSeconds(2)).met()) {
+    ProductionResult p = ctx.production().produce("Arrow shafts", Production.ALL, "Arrow shaft", Duration.ofMinutes(2));
+    ctx.log().info(p.toString());   // e.g. COMPLETED: 405 produced (27 of all actions, 15 per action)
+}
+```
+
+### Talk to an NPC and pick an option
+```java
+ctx.npcs().name("Banker").nearest().ifPresent(b -> ctx.interact(b, "Talk-to"));
+if (ctx.dialogue().waitForOpen(Duration.ofSeconds(5)).met()
+        && ctx.dialogue().continueUntilOptions(Duration.ofSeconds(10)).verified()) {
+    ctx.dialogue().select("I'd like to access my bank account, please.");
+}
+```
+
+### Mine until the rock is gone or XP comes in
+```java
+ctx.objects().name("Copper rocks").action("Mine").nearest().ifPresent(rock -> {
+    if (ctx.interact(rock, "Mine")) {
+        ctx.waitFor(ctx.conditions().xpGained(Skill.MINING)
+                .or(ctx.conditions().objectGone(rock))
+                .or(ctx.conditions().idleFor(4)), Duration.ofSeconds(15));
+    }
+});
+```
+
+### Pick the nearest target you can actually reach, skip ones the game refuses
+```java
+Optional<GameObject> rock = ctx.walking().nearestReachable(ctx.objects().name("Copper rocks").action("Mine"));
+if (rock.isPresent()) {
+    long mark = ctx.chat().mark();
+    if (ctx.interact(rock.get(), "Mine")) {
+        boolean started = ctx.waitUntil(() -> ctx.player().animating() || ctx.walking().unreachableSince(mark))
+                .timeout(Duration.ofSeconds(4)).resetWhile(() -> ctx.player().moving())
+                .await().satisfied() && ctx.player().animating();
+        if (!started && ctx.walking().unreachableSince(mark)) {
+            ctx.walking().markUnreachable(rock.get(), Duration.ofMinutes(3));   // next loop picks another rock
+        }
+    }
+}
+```
+
 ### Check if in an area
 ```java
 Area lumbridgeChickens = new Area(3225, 3287, 3238, 3300, 0);
@@ -626,3 +1034,7 @@ if (lumbridgeChickens.contains(ctx.player().tile())) {
 5. **Scripts run on a daemon thread.** The ScriptRunner handles errors (up to 5 consecutive before FAILED state) and pause/stop.
 6. **Don't trust a single `idle()`** to mean "finished" — use `ctx.idleTicks()` / `ctx.waitUntilIdle(...)`.
 7. **Register every script in the ServiceLoader file.** If your script doesn't show up, check that its fully qualified class name is in `META-INF/services/org.bbnors.api.script.Script`.
+8. **Check `verified()`, not just "no exception".** `ACCEPTED` and `NOT_VERIFIED` mean the effect isn't proven. Read `reason()` before retrying.
+9. **Expect `ClientUnavailableException` during client freezes.** It means "no answer", never "false". Catch it in `loop()` if you want to back off instead of counting an error.
+10. **One use-on per item pair at a time.** Wait for the result before using the same items again.
+11. **The build treats warnings as errors.** Unused imports are fine, but unchecked casts and similar warnings fail the build, so fix them.

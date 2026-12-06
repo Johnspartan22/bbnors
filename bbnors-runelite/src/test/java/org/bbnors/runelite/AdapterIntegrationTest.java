@@ -450,6 +450,42 @@ public class AdapterIntegrationTest {
         assertEquals(base + 3000, gc.tick());
     }
 
+    // ------------------------------------------------------------------ walls and footprints (reachability)
+
+    @Test
+    public void wallFlagsOnEitherSideOfAnEdgeAreAWall() {
+        World w = new World();
+        // A fence on the east edge of (3210, 3211), flagged on that tile only.
+        w.flags[10][11] = net.runelite.api.CollisionDataFlag.BLOCK_MOVEMENT_EAST;
+        // A fence flagged only on the far tile: the north edge of (3215, 3215) seen from (3215, 3216).
+        w.flags[15][16] = net.runelite.api.CollisionDataFlag.BLOCK_MOVEMENT_SOUTH;
+        RuneLiteGameClient gc = gameClient(w);
+        gc.snapshot();
+        org.bbnors.api.model.CollisionMap map = gc.collision();
+        assertTrue(map.wallBetween(3210, 3211, 0, 1, 0));
+        assertTrue("same edge seen from the other side", map.wallBetween(3211, 3211, 0, -1, 0));
+        assertTrue("flag only on the far tile still counts", map.wallBetween(3215, 3215, 0, 0, 1));
+        assertFalse(map.wallBetween(3210, 3211, 0, 0, 1));
+        assertFalse("diagonals are not edges", map.wallBetween(3210, 3211, 0, 1, 1));
+        assertFalse("outside the scene", map.wallBetween(100, 100, 0, 1, 0));
+    }
+
+    @Test
+    public void aGameObjectsFootprintComesFromItsSceneLocationAndSize() {
+        World w = new World();
+        Client client = w.client();
+        Map<String, Object> o = new HashMap<>();
+        o.put("getSceneMinLocation", new net.runelite.api.Point(10, 20));
+        o.put("sizeX", 2);
+        o.put("sizeY", 3);
+        net.runelite.api.GameObject big = proxy(net.runelite.api.GameObject.class, o);
+        org.bbnors.api.model.Area fp = RuneLiteGameObject.footprintOf(big, client, new org.bbnors.api.model.Tile(3211, 3221, 0));
+        assertEquals(new org.bbnors.api.model.Area(3210, 3220, 3211, 3222, 0), fp);
+        net.runelite.api.WallObject wall = proxy(net.runelite.api.WallObject.class, Map.of());
+        assertEquals("walls cover their own tile", new org.bbnors.api.model.Area(3205, 3206, 3205, 3206, 0),
+                RuneLiteGameObject.footprintOf(wall, client, new org.bbnors.api.model.Tile(3205, 3206, 0)));
+    }
+
     @Test
     public void highlightIgnoresStaleTargets() {
         World w = new World();

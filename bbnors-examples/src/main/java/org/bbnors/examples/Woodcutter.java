@@ -106,6 +106,9 @@ public final class Woodcutter extends TaskScript {
     }
 
     private static final class Chop implements Task {
+        /** Consecutive clicks on a tree that never started chopping. */
+        private int failures;
+
         public String name() { return "chop"; }
 
         public boolean accept(ScriptContext c) {
@@ -113,10 +116,22 @@ public final class Woodcutter extends TaskScript {
         }
 
         public int execute(ScriptContext c) {
-            Optional<GameObject> found = c.objects().name(TREE).action("Chop down").within(20).nearest();
+            // Nearest by WALKING distance: a tree just behind a fence is not "near".
+            Optional<GameObject> found = c.walking().nearestReachable(trees(c));
             if (found.isEmpty()) {
-                c.status("Waiting for trees to respawn");
-                return 600;
+                // Trees exist but none can be walked up to: one may be past a gate. Walking opens the
+                // gate that actually leads there; if even that fails, skip the tree for a while.
+                Optional<GameObject> far = trees(c).where(t -> !c.walking().isMarkedUnreachable(t)).nearest();
+                if (far.isEmpty()) {
+                    c.status("Waiting for trees to respawn");
+                    return 600;
+                }
+                c.status("Walking to a tree past an obstacle");
+                if (!c.walking().walkTo(far.get().tile(), 1, Duration.ofSeconds(30)) || !c.walking().canReach(far.get())) {
+                    c.log().info("Can't get to the tree at " + far.get().tile() + ", trying another");
+                    c.walking().markUnreachable(far.get(), Duration.ofMinutes(2));
+                }
+                return 100;
             }
             GameObject tree = found.get();
             if (!tree.onScreen() && c.player().tile().distance(tree.tile()) > 6) {
@@ -124,21 +139,36 @@ public final class Woodcutter extends TaskScript {
             }
             c.status("Chopping");
             c.actions().target(tree);
+            long mark = c.chat().mark();
             if (c.interact(tree, "Chop down")) {
-                boolean started = c.waitUntil(() -> c.player().animating())
+                boolean started = c.waitUntil(() -> c.player().animating() || c.walking().unreachableSince(mark))
                         .timeout(Duration.ofSeconds(4))
                         .resetWhile(() -> c.player().moving())
-                        .await().satisfied();
-                if (started) {
-                    int logs = c.inventory().count("Logs");
-                    c.waitUntil(() -> !tree.valid() || c.inventory().isFull() || c.idleTicks() >= 3)
-                            .timeout(Duration.ofSeconds(90))
-                            .await();
-                    if (c.inventory().count("Logs") > logs) c.log().debug(() -> "got logs");
+                        .await().satisfied() && c.player().animating();
+                if (!started) {
+                    // "I can't reach that!" or nothing happened: don't keep clicking the same tree.
+                    boolean unreachable = c.walking().unreachableSince(mark);
+                    if (unreachable || ++failures >= 2) {
+                        c.log().info((unreachable ? "Can't reach" : "Couldn't start on") + " the tree at " + tree.tile()
+                                + ", trying another");
+                        c.walking().markUnreachable(tree, Duration.ofMinutes(unreachable ? 3 : 1));
+                        failures = 0;
+                    }
+                    return 100;
                 }
+                failures = 0;
+                int logs = c.inventory().count("Logs");
+                c.waitUntil(() -> !tree.valid() || c.inventory().isFull() || c.idleTicks() >= 3 || c.walking().unreachableSince(mark))
+                        .timeout(Duration.ofSeconds(90))
+                        .await();
+                if (c.inventory().count("Logs") > logs) c.log().debug(() -> "got logs");
             }
             c.sleepProfile(TimingProfiles.ACTION_REACTION);
             return 100;
+        }
+
+        private static org.bbnors.api.query.EntityQuery<GameObject> trees(ScriptContext c) {
+            return c.objects().name(TREE).action("Chop down").within(20);
         }
     }
 }

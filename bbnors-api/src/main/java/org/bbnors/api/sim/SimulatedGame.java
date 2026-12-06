@@ -732,6 +732,10 @@ public final class SimulatedGame implements GameClient, InputBackend {
         switch (action) {
             case "Chop down" -> player.walkTo(e.tile, () -> player.startChopping((SimObject) e));
             case "Bank" -> player.walkTo(e.tile, () -> bankOpen = true);
+            case "Open" -> {
+                if (e instanceof SimDoor door) player.walkTo(e.tile, () -> openDoor(door));
+                else gameMessage("Nothing interesting happens.");
+            }
             case "Attack" -> player.walkTo(e.tile, () -> player.startAttacking((SimNpc) e));
             case "Take" -> player.walkTo(e.tile, () -> take((SimGroundItem) e));
             case "Talk-to" -> {
@@ -1505,7 +1509,61 @@ public final class SimulatedGame implements GameClient, InputBackend {
         @Override public boolean valid() { return true; }
     }
 
-    private final class SimObject extends SimEntity implements GameObject {
+    /** A door, gate or trapdoor (tests). A blocking one closes its tile until opened. */
+    private final class SimDoor extends SimObject {
+        final boolean blocks;
+        boolean opened;
+
+        SimDoor(String name, Tile tile, boolean blocks) {
+            super(blocks ? 1530 : 1568, name, tile, List.of("Open", "Examine"), 30, 40, 0);
+            this.blocks = blocks;
+        }
+
+        /** Live, like RuneLite: an opened door is replaced by another object. */
+        @Override public boolean valid() { synchronized (SimulatedGame.this) { return !opened; } }
+    }
+
+    private void openDoor(SimDoor door) {
+        door.opened = true;
+        objects.remove(door);
+        if (door.blocks) blocked.remove(key(door.tile.x(), door.tile.y()));
+        doorsOpened.add(door.name + "@" + (door.tile.x() - BASE_X) + "," + (door.tile.y() - BASE_Y));
+    }
+
+    private final List<String> doorsOpened = new ArrayList<>();
+    private final Set<Long> refuseReach = new HashSet<>();
+
+    /**
+     * The game answers "I can't reach that!" for anything at {@code tile}, even though the
+     * collision map shows a way: as when the client's map and the server disagree (tests).
+     */
+    public synchronized void refuseReach(Tile tile) {
+        refuseReach.add(key(tile.x(), tile.y()));
+    }
+
+    /** Adds a closed door or gate that blocks {@code tile} until opened (tests). */
+    public synchronized void addDoor(String name, Tile tile) {
+        objects.add(new SimDoor(name, tile, true));
+        blocked.add(key(tile.x(), tile.y()));
+    }
+
+    /** Adds something openable that does not block the way, e.g. a "Trapdoor" (tests). */
+    public synchronized void addDecoyDoor(String name, Tile tile) {
+        objects.add(new SimDoor(name, tile, false));
+    }
+
+    /** Blocks or frees a tile, to build fences and pens (tests). */
+    public synchronized void setBlocked(Tile tile, boolean isBlocked) {
+        if (isBlocked) blocked.add(key(tile.x(), tile.y()));
+        else blocked.remove(key(tile.x(), tile.y()));
+    }
+
+    /** Doors opened so far, as "name@x,y" relative to the sim's base (tests). */
+    public synchronized List<String> doorsOpened() {
+        return List.copyOf(doorsOpened);
+    }
+
+    private class SimObject extends SimEntity implements GameObject {
         final List<String> actions;
         final double w;
         final double h;
@@ -1609,8 +1667,11 @@ public final class SimulatedGame implements GameClient, InputBackend {
             animation = -1;
             path.clear();
             List<Tile> p = arrive != null ? pathFinder.findAdjacent(collision(), tile, target) : pathFinder.find(collision(), tile, target);
-            if (p.isEmpty() && !(arrive != null && Math.abs(tile.x() - target.x()) + Math.abs(tile.y() - target.y()) <= 1)) {
+            boolean refused = arrive != null && refuseReach.contains(key(target.x(), target.y()));
+            if (refused || p.isEmpty() && !(arrive != null && Math.abs(tile.x() - target.x()) + Math.abs(tile.y() - target.y()) <= 1)) {
                 onArrive = null;
+                // As in OSRS: an object or NPC that cannot be walked up to gets this answer.
+                if (arrive != null) pending.add(() -> gameMessage("I can't reach that!"));
                 return;
             }
             path.addAll(p);
