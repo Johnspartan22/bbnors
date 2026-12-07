@@ -5,6 +5,7 @@ import org.bbnors.api.game.CameraActions;
 import org.bbnors.api.game.Chat;
 import org.bbnors.api.game.Condition;
 import org.bbnors.api.game.Conditions;
+import org.bbnors.api.game.DepositBox;
 import org.bbnors.api.game.Dialogue;
 import org.bbnors.api.game.Interfaces;
 import org.bbnors.api.game.NpcService;
@@ -61,6 +62,7 @@ public final class ScriptContext {
     private final Stats stats;
     private final Chat chat;
     private final Interfaces interfaces;
+    private final DepositBox depositBox;
     private final Dialogue dialogue;
     private final Production production;
     private final NpcService services;
@@ -97,6 +99,7 @@ public final class ScriptContext {
         this.stats = new Stats(state);
         this.chat = new Chat(state);
         this.interfaces = new Interfaces(state, interactions, engine);
+        this.depositBox = new DepositBox(state, engine, interactions, interfaces, walking);
         // Own stream (not rng.split()): splitting would advance the script's rng and change the
         // behaviour of existing deterministic scripts and simulations.
         this.dialogue = new Dialogue(state, interfaces, engine, new Rng(0x5EED_D1A1L ^ scriptName.hashCode()), actions);
@@ -122,6 +125,8 @@ public final class ScriptContext {
     public Walking walking() { return walking; }
     public Inventory inventory() { return inventory; }
     public Bank bank() { return bank; }
+    /** Bank deposit boxes: deposit without opening the bank (e.g. Port Sarim docks). */
+    public DepositBox depositBox() { return depositBox; }
     public Equipment equipment() { return equipment; }
     public Widgets widgets() { return widgets; }
     /** Levels, boosts, HP, prayer, run energy, world, poison: the local player's stats. */

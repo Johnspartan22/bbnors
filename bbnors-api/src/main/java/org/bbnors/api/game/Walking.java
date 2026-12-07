@@ -7,6 +7,7 @@ import org.bbnors.api.model.CollisionMap;
 import org.bbnors.api.model.Entity;
 import org.bbnors.api.model.GameObject;
 import org.bbnors.api.model.GroundItem;
+import org.bbnors.api.model.Npc;
 import org.bbnors.api.model.Player;
 import org.bbnors.api.model.Tile;
 import org.bbnors.api.path.GridPathFinder;
@@ -245,7 +246,11 @@ public final class Walking {
         return Optional.ofNullable(best);
     }
 
-    /** Skip {@code e} in {@link #nearestReachable} for {@code duration} (e.g. after "I can't reach that!"). */
+    /**
+     * Skip {@code e} in {@link #nearestReachable} for {@code duration} (e.g. after "I can't reach that!").
+     * Objects and ground items are remembered by name and tile; NPCs by their NPC index, so the
+     * mark follows a monster as it wanders.
+     */
     public void markUnreachable(Entity e, Duration duration) {
         if (e == null) return;
         unreachableUntil.put(targetKey(e), engine.clock().nanos() + duration.toNanos());
@@ -270,6 +275,8 @@ public final class Walking {
     }
 
     private static String targetKey(Entity e) {
+        // NPCs wander: key them by their slot in the NPC table so the mark follows them.
+        if (e instanceof Npc n && n.index() >= 0) return e.name() + "#npc" + n.index();
         Tile t = e instanceof GameObject o ? new Tile(o.footprint().minX(), o.footprint().minY(), o.footprint().plane()) : e.tile();
         return e.name() + "@" + t.x() + "," + t.y() + "," + t.plane();
     }

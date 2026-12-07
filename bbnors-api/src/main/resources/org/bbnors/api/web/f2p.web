@@ -32,6 +32,10 @@ road 3092,3244 3087,3235
 
 # ---- Draynor -> Port Sarim -> Rimmington
 road 3092,3244 3070,3250 3047,3245 3030,3230 3023,3208 2990,3210 2957,3214
+# Rimmington mine: north off the Port Sarim - Rimmington road (approximate, not walked in-game)
+road 2990,3210 2984,3225 2977,3240
+# Port Sarim docks deposit box, by the Monks of Entrana (approximate, not walked in-game)
+road 3030,3230 3045,3235
 
 # ---- Draynor -> Falador (north-west road)
 road 3092,3244 3078,3265 3065,3290 3045,3310 3025,3330 3013,3355

@@ -49,6 +49,7 @@ final class RuneLiteInterfaces {
             case TANNING -> InterfaceID.TANNER;
             case SHOP -> InterfaceID.SHOPMAIN;
             case BANK -> InterfaceID.BANKMAIN;
+            case DEPOSIT_BOX -> InterfaceID.BANK_DEPOSITBOX;
             case INVENTORY -> InterfaceID.INVENTORY;
         };
     }

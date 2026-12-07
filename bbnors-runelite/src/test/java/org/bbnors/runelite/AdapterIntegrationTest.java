@@ -512,4 +512,13 @@ public class AdapterIntegrationTest {
     private static <T> Iterator<T> none() {
         return List.<T>of().iterator();
     }
+
+    @Test
+    public void theDepositBoxIsInterfaceGroup192AndEveryKnownInterfaceHasAGroup() {
+        assertEquals(192, InterfaceID.BANK_DEPOSITBOX);
+        assertEquals(InterfaceID.BANK_DEPOSITBOX, RuneLiteInterfaces.group(org.bbnors.api.model.KnownInterface.DEPOSIT_BOX));
+        for (org.bbnors.api.model.KnownInterface k : org.bbnors.api.model.KnownInterface.values()) {
+            assertTrue(k + " maps to a group", RuneLiteInterfaces.group(k) > 0);
+        }
+    }
 }

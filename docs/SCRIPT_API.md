@@ -424,6 +424,24 @@ ctx.bank().close()                      // close button, falls back to Esc
 
 Every call waits until the game confirms it (item count changes / interface opens) and returns whether it worked. Items scrolled out of view are scrolled to. Keep the bank on the **"View all items"** tab — items in other tabs can't be found by slot.
 
+### Deposit boxes
+
+Deposit only (no withdrawing, no bank PIN). Same style as the bank:
+
+```java
+ctx.depositBox().isOpen()
+ctx.depositBox().open()                                   // nearest *loaded* box (walks up to it)
+ctx.depositBox().open(Places.PORT_SARIM_DEPOSIT_BOX)      // walk there (web walker), then open
+ctx.depositBox().deposit("Iron ore", 5)                   // 1, 5, 10 or Bank.ALL only
+ctx.depositBox().depositAll("Iron ore")
+ctx.depositBox().depositAllExcept("Rune pickaxe")
+ctx.depositBox().depositInventory()                       // the "Deposit inventory" button
+ctx.depositBox().close()                                  // close button, falls back to Esc
+```
+
+It works on the deposit box window's components (`KnownInterface.DEPOSIT_BOX`, found by item and
+option), so it follows the window in any client layout.
+
 ### Equipment
 
 ```java
@@ -679,7 +697,7 @@ ctx.walking().reachDistance(rock)            // steps to a tile you can use it f
 ctx.walking().canReach(rock)
 long mark = ctx.chat().mark();               // before the click...
 ctx.walking().unreachableSince(mark)         // ...true after "I can't reach that!"
-ctx.walking().markUnreachable(rock, Duration.ofMinutes(2))   // nearestReachable skips it until then
+ctx.walking().markUnreachable(rock, Duration.ofMinutes(2))   // nearestReachable skips it until then (an NPC is followed by its index as it wanders)
 ctx.walking().isMarkedUnreachable(rock) / clearUnreachable()
 ```
 
@@ -690,7 +708,7 @@ separates you from the destination. Trapdoors and unrelated doors are never chos
 
 **Local vs web:** the client only loads ~104×104 tiles around you. If the destination is loaded and reachable, `walkTo` uses local A* (minimap clicks, recomputed each step, opens doors when stuck). Otherwise it uses the **web walker**: a graph of road waypoints (`bbnors-api/src/main/resources/org/bbnors/api/web/f2p.web`) covering Lumbridge (incl. the upstairs bank via the staircase), Draynor, Port Sarim, Rimmington, Falador, Barbarian Village, Edgeville, the GE and Varrock. It walks leg by leg to the furthest loaded web node, uses stairs on the way, and finishes with a local walk.
 
-**Places** (`org.bbnors.api.web.Places`): `LUMBRIDGE_BANK, DRAYNOR_BANK, VARROCK_WEST_BANK, VARROCK_EAST_BANK, GRAND_EXCHANGE, EDGEVILLE_BANK, FALADOR_EAST_BANK, FALADOR_WEST_BANK, LUMBRIDGE, DRAYNOR_VILLAGE, VARROCK_SQUARE, BARBARIAN_VILLAGE, EDGEVILLE, FALADOR_PARK, PORT_SARIM, RIMMINGTON, LUMBRIDGE_CHICKENS, LUMBRIDGE_GOBLINS, LUMBRIDGE_TREES, DRAYNOR_WILLOWS, VARROCK_WEST_TREES` (Al Kharid is listed but not on the web: toll gate).
+**Places** (`org.bbnors.api.web.Places`): `LUMBRIDGE_BANK, DRAYNOR_BANK, VARROCK_WEST_BANK, VARROCK_EAST_BANK, GRAND_EXCHANGE, EDGEVILLE_BANK, FALADOR_EAST_BANK, FALADOR_WEST_BANK, LUMBRIDGE, DRAYNOR_VILLAGE, VARROCK_SQUARE, BARBARIAN_VILLAGE, EDGEVILLE, FALADOR_PARK, PORT_SARIM, RIMMINGTON, LUMBRIDGE_CHICKENS, LUMBRIDGE_GOBLINS, LUMBRIDGE_TREES, DRAYNOR_WILLOWS, VARROCK_WEST_TREES, RIMMINGTON_MINE, PORT_SARIM_DEPOSIT_BOX` (Al Kharid is listed but not on the web: toll gate).
 
 **Adding roads:** start the **Web recorder** script, walk the road yourself, stop it, paste the printed `road ...` line into `f2p.web`, rebuild. Its coordinates are approximate starter data — fix any leg that misbehaves this way.
 
@@ -913,8 +931,10 @@ import java.util.Optional;
 
 See `bbnors-examples/src/main/java/org/bbnors/examples/`:
 
-- **ChickenFighter** (TreeScript) — target selection that skips chickens fighting someone else, waits for the kill with live `valid()` + `idleTicks()`, loots feathers, walks to `Places.LUMBRIDGE_CHICKENS` if none are around.
+- **ChickenFighter** (TreeScript) — picks the nearest free chicken by walking distance (one behind a fence is ignored, one the game can't reach is skipped for 30 s), waits for the kill with live `valid()` + `idleTicks()`, loots feathers, walks to `Places.LUMBRIDGE_CHICKENS` if none are around.
 - **GoblinBurier** (TreeScript) — same fight logic, `interactAndWait("Bones", "Bury", ...)`.
+- **Miner** (TaskScript) — reusable: `new Miner(Mode.BANK / DEPOSIT_BOX / DROP, mine, bank, "Copper rocks")` mines the rocks you name and banks, deposit-boxes or drops the ore; replaces a missing or unusable pickaxe from the bank. **RimmingtonMiner** has ready-made deposit-box and power-mining scripts. See "Mining workflow" below.
+- **Reach** (package-private helper) — the pick-by-walking-distance / approach-past-a-gate / skip-when-refused logic the examples share; copy it into your own scripts.
 - **Woodcutter** (TaskScript) — chop until the tree turns into a stump, `bank().openNearest()`, `depositAllExcept(axes)`, walk back home.
 - **WebRecorder** (raw Script) — records web roads while you walk.
 - **ApiSmoke** (`api-smoke`) — exercises selection, use-on, examine and production; prints a summary.
@@ -1014,6 +1034,47 @@ if (rock.isPresent()) {
     }
 }
 ```
+
+### Mining workflow (any rock, any mine: bank, deposit box or power mining)
+
+`Miner` does the whole loop; you choose what happens to a full inventory, the rocks, the mine
+and where the ore goes:
+
+```java
+new Miner(Mode.BANK,        Places.RIMMINGTON_MINE, Places.DRAYNOR_BANK,           "Iron rocks")
+new Miner(Mode.DEPOSIT_BOX, Places.RIMMINGTON_MINE, Places.PORT_SARIM_DEPOSIT_BOX, "Iron rocks")
+new Miner(Mode.DROP,        Places.RIMMINGTON_MINE, null,                          "Iron rocks")   // power mining
+new Miner(Mode.DROP,        null, null, "Tin rocks", "Copper rocks")   // where you start
+    .pickaxeBank(Places.DRAYNOR_BANK)                                  // where a new pickaxe comes from
+```
+
+`null` for the bank / deposit box means the nearest one. To add it to the panel, make a class
+with a no-argument constructor and a manifest, and list it in
+`META-INF/services/org.bbnors.api.script.Script` (exactly how `RimmingtonMiner.Copper` does it):
+
+```java
+@ScriptManifest(id = "my-coal", name = "Coal miner", category = Category.SKILLING)
+public final class MyCoal extends Miner {
+    // the mine tile: stand in the mine and read it from the "Web recorder" script
+    public MyCoal() { super(Mode.DROP, Place.spot("My mine", 3082, 3400, 0), null, "Coal rocks"); }
+}
+```
+
+Each loop runs the first task that applies:
+
+1. **Get pickaxe** when there's no usable one: none held or worn, only a "Broken pickaxe ...", one above your Mining level, or the game said "You need a pickaxe...". Opens the pickaxe bank, deposits the useless ones, withdraws the best pickaxe you have the Mining level for, wields it if your Attack level allows (else mines from the inventory), and banks the one it swapped out. Stops if the bank has none. (Pickaxes don't break in OSRS any more, so in practice this covers a missing or wrong-level pickaxe.)
+2. **Unload** when the inventory is full:
+   - `BANK`: `bank().open(place)` (or `openNearest()`), `depositAllExcept(Miner.PICKAXES)`, close.
+   - `DEPOSIT_BOX`: `depositBox().open(place)` (or the nearest loaded box), `depositAllExcept(Miner.PICKAXES)`, close. If the pickaxe is worn and item-by-item fails, it uses "Deposit inventory".
+   - `DROP`: `inventory().dropAllExcept(pickaxes + uncut gems)`; gems too if they fill the inventory.
+3. **Go to mine** when none of the rocks are within 20 tiles and you're more than 12 steps from the mine.
+4. **Mine**: `nearestReachable` rock within 20 tiles of the mine; click "Mine"; wait for the animation (or "I can't reach that!"); then wait until the rock turns into "Rocks" (`valid()` false, also when another player got it), the inventory is full, or you've been idle 3 ticks. A refused rock is skipped for 3 minutes, one that twice never started for 1 minute. If every rock is mined out it waits for respawns.
+
+Ready-made: `rimmington-copper / tin / iron / gold / clay` (Port Sarim deposit box) and
+`rimmington-power-copper / tin / iron` (drop); both fetch a new pickaxe from Draynor bank.
+
+Rock names are the in-game object names: "Copper rocks", "Tin rocks", "Iron rocks", "Gold rocks",
+"Clay rocks", "Coal rocks", "Silver rocks", "Mithril rocks", "Adamantite rocks".
 
 ### Check if in an area
 ```java

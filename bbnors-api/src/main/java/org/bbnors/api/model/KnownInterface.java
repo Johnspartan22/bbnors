@@ -35,6 +35,8 @@ public enum KnownInterface {
     SHOP,
     /** Bank. */
     BANK,
+    /** Bank deposit box (deposit only). */
+    DEPOSIT_BOX,
     /** Inventory side panel. */
     INVENTORY
 }

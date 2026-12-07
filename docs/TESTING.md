@@ -5,8 +5,8 @@
 ./gradlew :bbnors-api:test         # the interaction API
 ```
 
-**295 tests** after the reachability fix (2026-12-06; Phase 4 + 4.1 are in
-`a35f9995f7e070b95bee809118528cfc5d14a9ff`, Phase 4.2 in `2cdcbb7`, which had 284). **294 pass, 0
+**312 tests** after deposit boxes, power mining and pickaxe replacement (2026-12-07; the
+woodcutter reachability fix is `2e4a951`, 295 tests; Phase 4.2 is `2cdcbb7`, 284). **311 pass, 0
 skipped, 1 known failure**: `MotionTest.betaTimingPeaksEarlierThanMinimumJerk` in
 `bbnors-motion`, which the interaction-API work does not touch. A plain `./gradlew build` stops
 on it, as it should. `./gradlew build -PskipKnownMotionFailure` excludes **exactly that one test
@@ -22,10 +22,10 @@ RuneLite client. Only the first two exist so far.
 | core | 8 | pass |
 | motion | 19 | 18 pass, 1 known failure |
 | engine | 28 | pass |
-| api | 183 | pass (5 consecutive runs) |
+| api | 189 | pass (3 consecutive runs) |
 | lab | 7 | pass |
-| examples | 9 | pass |
-| runelite | 41 | pass against the RuneLite API classes (API/mock, no live client) |
+| examples | 19 | pass (3 consecutive runs) |
+| runelite | 42 | pass against the RuneLite API classes (API/mock, no live client) |
 
 **What these tests prove and what they don't.** Everything in `bbnors-api` and `bbnors-examples`
 runs against `SimulatedGame`. The adapter tests run against RuneLite API types with mocked
@@ -194,6 +194,44 @@ the gate in the way, and kept clicking a tree the game answered "I can't reach t
 
 Not live-validated: RuneLite's footprint (`getSceneMinLocation`, `sizeX/Y`) and wall flags are used
 as documented by the API; check in game that trees next to fences are skipped or reached correctly.
+
+## Combat reachability and the miner (2026-12-06)
+
+| Test | On `2e4a951` | What it checks |
+|---|---|---|
+| `ExamplesTest.chickenFighterIgnoresAPennedInChicken` | failed: about 30 "I can't reach that!" in 150 loops | chickens picked by straight-line distance, so a fenced-in one kept being clicked |
+| `ExamplesTest.minerMinesOnlyTheChosenRockAndBanksItKeepingThePickaxe` | new script | seeds 1-3: a full load of copper banked, tin next to it never mined, pickaxe kept |
+| `ExamplesTest.minerSkipsARockTheGameSaysItCannotReach` | new script | the refused rock is skipped, other copper mined |
+| `ExamplesTest.minerIgnoresAFencedInRock` | new script | the fenced-in rock is never clicked |
+| `ExamplesTest.minerStopsWithoutAPickaxe` (now `...Anywhere`) | new script | stops cleanly, nothing mined |
+| `ExamplesTest.rimmingtonMineIsOnTheWalkingWebFromDraynorBank` | new web road | a web route exists both ways |
+
+GoblinBurier uses the same code as ChickenFighter, but the simulator has no goblins, so it has no
+test of its own. The simulator gained rocks (`addRock`, one ore then "Rocks" for 8 ticks) and
+NPC indexes; `Walking.markUnreachable` now follows an NPC by its index rather than its tile.
+
+Not live-validated: the Rimmington mine tile (2977, 3240) and the road to it are approximate; the
+rock names ("Copper rocks", ...) are the OSRS object names.
+
+## Deposit boxes, power mining, pickaxe replacement (2026-12-07)
+
+| Test | What it checks |
+|---|---|
+| `DepositBoxTest` (6) | open the nearest box / at a place (walks there), close; deposit 5 then all; all-except keeps the pickaxe; deposit-inventory; nothing happens while closed; unsupported amounts refused |
+| `ExamplesTest.depositBoxMinerStoresFullLoadsInTheDepositBox` | seeds 1-2: a full load of copper stored via the box, pickaxe kept, box closed |
+| `ExamplesTest.powerMinerDropsTheOreAndKeepsMining` | more than one inventory mined, nothing banked, ore on the ground, pickaxe kept |
+| `ExamplesTest.aBrokenPickaxeIsSwappedForOneFromTheBank` | all three modes: withdraws and wields the bank's pickaxe, banks the broken one, mines again |
+| `ExamplesTest.aPickaxeAboveYourMiningLevelIsSwappedForOneYouCanUse` | rune pickaxe at Mining 1: banked (not dropped), bronze wielded |
+| `ExamplesTest.minerStopsWithoutAPickaxeAnywhere` | none held, none in the bank: stops cleanly |
+| `AdapterIntegrationTest.theDepositBoxIsInterfaceGroup192...` | `KnownInterface.DEPOSIT_BOX` = `InterfaceID.BANK_DEPOSITBOX` (192); every known interface maps |
+
+The simulator gained a deposit box (object "Bank deposit box", window group 192 with
+Deposit-1/5/10/All ops and a "Deposit inventory" button), `addToBank`, wieldable pickaxes and the
+"You need a pickaxe..." message.
+
+Not live-validated: that the real deposit box's item components carry the Deposit-N / Deposit-All
+options and its button the "Deposit inventory" option (if not, the miner logs what the window
+shows); the Port Sarim deposit box tile (3045, 3235) and its road are approximate.
 
 ## Setup script
 

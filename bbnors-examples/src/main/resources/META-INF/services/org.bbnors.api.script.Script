@@ -5,3 +5,11 @@ org.bbnors.examples.WebRecorder
 org.bbnors.examples.StatsProbe
 org.bbnors.examples.InterfaceProbe
 org.bbnors.examples.ApiSmoke
+org.bbnors.examples.RimmingtonMiner$Copper
+org.bbnors.examples.RimmingtonMiner$Tin
+org.bbnors.examples.RimmingtonMiner$Iron
+org.bbnors.examples.RimmingtonMiner$Gold
+org.bbnors.examples.RimmingtonMiner$Clay
+org.bbnors.examples.RimmingtonMiner$PowerCopper
+org.bbnors.examples.RimmingtonMiner$PowerTin
+org.bbnors.examples.RimmingtonMiner$PowerIron

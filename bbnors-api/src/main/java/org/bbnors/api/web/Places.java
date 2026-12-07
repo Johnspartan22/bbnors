@@ -48,13 +48,22 @@ public final class Places {
     public static final Place DRAYNOR_WILLOWS = Place.spot("Draynor willows", 3087, 3235, 0);
     public static final Place VARROCK_WEST_TREES = Place.spot("Oaks/trees south of Varrock west bank", 3166, 3416, 0);
 
+    // ---- mines
+    /** Rimmington mine (copper, tin, iron, gold, clay). Approximate centre of the pit; not checked in-game. */
+    public static final Place RIMMINGTON_MINE = Place.spot("Rimmington mine", 2977, 3240, 0);
+
+    // ---- deposit boxes (deposit only; use with c.depositBox().open(place))
+    /** Port Sarim docks, next to the Monks of Entrana. Approximate; not checked in-game. */
+    public static final Place PORT_SARIM_DEPOSIT_BOX = Place.spot("Port Sarim deposit box", 3045, 3235, 0);
+
     /** Every place above. */
     public static final List<Place> ALL = List.of(
             LUMBRIDGE_BANK, DRAYNOR_BANK, VARROCK_WEST_BANK, VARROCK_EAST_BANK, GRAND_EXCHANGE,
             EDGEVILLE_BANK, FALADOR_EAST_BANK, FALADOR_WEST_BANK, AL_KHARID_BANK,
             LUMBRIDGE, DRAYNOR_VILLAGE, VARROCK_SQUARE, BARBARIAN_VILLAGE, EDGEVILLE, FALADOR_PARK,
             PORT_SARIM, RIMMINGTON,
-            LUMBRIDGE_CHICKENS, LUMBRIDGE_GOBLINS, LUMBRIDGE_TREES, DRAYNOR_WILLOWS, VARROCK_WEST_TREES);
+            LUMBRIDGE_CHICKENS, LUMBRIDGE_GOBLINS, LUMBRIDGE_TREES, DRAYNOR_WILLOWS, VARROCK_WEST_TREES,
+            RIMMINGTON_MINE, PORT_SARIM_DEPOSIT_BOX);
 
     /** Banks reachable on the default web (Al Kharid excluded). */
     public static final List<Place> BANKS = List.of(

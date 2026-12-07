@@ -150,7 +150,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
     }
 
     private static Item item(int id, String name, int qty, int slot) {
-        List<String> actions = id == AXE ? List.of("Wield", "Use", "Drop", "Examine") : List.of("Use", "Drop", "Examine");
+        List<String> actions = id == AXE || PICKAXE_IDS.contains(id) ? List.of("Wield", "Use", "Drop", "Examine") : List.of("Use", "Drop", "Examine");
         return new Item(id, name, qty, slot, actions);
     }
 
@@ -731,6 +731,8 @@ public final class SimulatedGame implements GameClient, InputBackend {
     private void entityAction(SimEntity e, String action) {
         switch (action) {
             case "Chop down" -> player.walkTo(e.tile, () -> player.startChopping((SimObject) e));
+            case "Mine" -> player.walkTo(e.tile, () -> player.startMining((SimRock) e));
+            case "Deposit" -> player.walkTo(e.tile, this::showDepositBox);
             case "Bank" -> player.walkTo(e.tile, () -> bankOpen = true);
             case "Open" -> {
                 if (e instanceof SimDoor door) player.walkTo(e.tile, () -> openDoor(door));
@@ -899,7 +901,10 @@ public final class SimulatedGame implements GameClient, InputBackend {
     private static final int OPTIONS_LIST = 1;
     private static final int MES_LAYER = 0x27, MES_TEXT = 0x2b, MES_INPUT = 0x3a;
     private static final Rect CHATBOX_RECT = new Rect(7, 345, 506, 130);
-    private static final Rect MODAL = new Rect(60, 30, 400, 280);
+    private static final int MODAL_X = 60, MODAL_Y = 30;
+    private static final Rect MODAL = new Rect(MODAL_X, MODAL_Y, 400, 280);
+    /** Bronze, iron, steel, mithril, adamant, rune pickaxe: wieldable. */
+    private static final Set<Integer> PICKAXE_IDS = Set.of(1265, 1267, 1269, 1273, 1271, 1275);
 
     /** Open interfaces (other than the always-open chatbox / inventory / bank), group -> root. */
     private final java.util.Map<Integer, SimWidget> openGroups = new java.util.LinkedHashMap<>();
@@ -959,6 +964,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
             case TANNING -> GROUP_TANNING;
             case SHOP -> GROUP_SHOP;
             case BANK -> GROUP_BANK;
+            case DEPOSIT_BOX -> GROUP_DEPOSIT_BOX;
             case INVENTORY -> GROUP_INVENTORY;
             default -> -1;   // sprite / message / level-up / anvil boxes are not simulated
         };
@@ -1049,7 +1055,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
     // ------------------------------------------------------------------ interface helpers
 
     private boolean modalOpen() {
-        return openGroups.containsKey(GROUP_TANNING) || openGroups.containsKey(GROUP_SHOP);
+        return openGroups.containsKey(GROUP_TANNING) || openGroups.containsKey(GROUP_SHOP) || openGroups.containsKey(GROUP_DEPOSIT_BOX);
     }
 
     private SimWidget interfaceHit(Vec2 p) {
@@ -1094,6 +1100,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         closeChatInterfaces();
         openGroups.remove(GROUP_TANNING);
         openGroups.remove(GROUP_SHOP);
+        openGroups.remove(GROUP_DEPOSIT_BOX);
         inputOpen = false;
         makingRemaining = 0;
     }
@@ -1531,6 +1538,90 @@ public final class SimulatedGame implements GameClient, InputBackend {
     }
 
     private final List<String> doorsOpened = new ArrayList<>();
+
+    /**
+     * Adds a mineable rock, e.g. {@code addRock("Copper rocks", tile, 436, "Copper ore")} (tests).
+     * One ore per rock, then it shows as "Rocks" for 8 ticks, as in OSRS. Needs a pickaxe
+     * ({@link #BRONZE_PICKAXE} or any item named "... pickaxe", in the inventory or wielded);
+     * "Broken pickaxe (...)" does not count.
+     */
+    public synchronized void addRock(String name, Tile tile, int oreId, String oreName) {
+        objects.add(new SimRock(name, tile, oreId, oreName));
+        blocked.add(key(tile.x(), tile.y()));
+    }
+
+    private boolean hasPickaxe() {
+        for (Item i : inventory) if (i != null && usablePickaxe(i)) return true;
+        return equipment.stream().anyMatch(SimulatedGame::usablePickaxe);
+    }
+
+    private static boolean usablePickaxe(Item i) {
+        return !i.name().startsWith("Broken") && (i.id() == BRONZE_PICKAXE || i.name().endsWith(" pickaxe"));
+    }
+
+    /** Puts items straight into the bank (tests: e.g. a spare pickaxe). */
+    public synchronized void addToBank(int id, String name, int quantity) {
+        int banked = itemsBanked;
+        bankAdd(new Item(id, name, quantity, 0, List.of()));
+        itemsBanked = banked;
+    }
+
+    public static final int GROUP_DEPOSIT_BOX = 192;
+    private static final Rect DEPOSIT_INV_BUTTON = new Rect(MODAL_X + 300, MODAL_Y + 240, 80, 26);
+
+    /** Adds a "Bank deposit box" (option "Deposit") on {@code tile} (tests). */
+    public synchronized void addDepositBox(Tile tile) {
+        objects.add(new SimObject(10_529, "Bank deposit box", tile, List.of("Deposit", "Examine"), 30, 30, 3));
+        blocked.add(key(tile.x(), tile.y()));
+    }
+
+    /** The deposit box window: the inventory as item components with Deposit-N ops, plus buttons. */
+    private void showDepositBox() {
+        closeChatInterfaces();
+        SimWidget root = new SimWidget(GROUP_DEPOSIT_BOX, 0).bounds(MODAL);
+        root.add(new SimWidget(GROUP_DEPOSIT_BOX, 1).text("The Bank of Gielinor - Deposit Box")
+                .bounds(new Rect(MODAL_X + 100, MODAL_Y + 6, 200, 16)));
+        root.add(new SimWidget(GROUP_DEPOSIT_BOX, 2).bounds(new Rect(MODAL_X + MODAL.width() - 26, MODAL_Y + 4, 22, 22))
+                .op("Close", () -> openGroups.remove(GROUP_DEPOSIT_BOX)));
+        SimWidget items = new SimWidget(GROUP_DEPOSIT_BOX, 24).bounds(new Rect(MODAL_X + 20, MODAL_Y + 30, 360, 200));
+        for (int s = 0; s < 28; s++) {
+            Item it = inventory[s];
+            SimWidget w = new SimWidget(GROUP_DEPOSIT_BOX, 24, s)
+                    .bounds(new Rect(MODAL_X + 30 + (s % 7) * 48, MODAL_Y + 40 + (s / 7) * 44, 36, 32));
+            if (it != null) {
+                w.item(it.id(), it.quantity()).name("<col=ff9040>" + it.name() + "</col>");
+                for (int n : new int[]{1, 5, 10}) {
+                    w.op("Deposit-" + n, () -> pending.add(() -> { deposit(it.id(), n); refreshDepositBox(); }));
+                }
+                w.op("Deposit-All", () -> pending.add(() -> { deposit(it.id(), Integer.MAX_VALUE); refreshDepositBox(); }));
+            }
+            items.add(w);
+        }
+        root.add(items);
+        root.add(new SimWidget(GROUP_DEPOSIT_BOX, 31).bounds(DEPOSIT_INV_BUTTON)
+                .op("Deposit inventory", () -> pending.add(() -> { depositInventory(); refreshDepositBox(); })));
+        openGroups.put(GROUP_DEPOSIT_BOX, root);
+    }
+
+    private void refreshDepositBox() {
+        if (openGroups.containsKey(GROUP_DEPOSIT_BOX)) showDepositBox();
+    }
+
+    private final class SimRock extends SimObject {
+        final int oreId;
+        final String oreName;
+
+        SimRock(String name, Tile tile, int oreId, String oreName) {
+            super(11_161, name, tile, List.of("Mine", "Prospect", "Examine"), 34, 26, 4);
+            this.oreId = oreId;
+            this.oreName = oreName;
+        }
+
+        /** A mined rock is a different object ("Rocks", id 11391) until it respawns. */
+        @Override public int id() { synchronized (SimulatedGame.this) { return depleted() ? 11_391 : id; } }
+        @Override String displayName() { return depleted() ? "Rocks" : name; }
+        @Override public boolean valid() { synchronized (SimulatedGame.this) { return !depleted(); } }
+    }
     private final Set<Long> refuseReach = new HashSet<>();
 
     /**
@@ -1614,13 +1705,17 @@ public final class SimulatedGame implements GameClient, InputBackend {
 
     private final class SimNpc extends SimEntity implements Npc {
         final Tile home;
+        final int index;
         int deadUntil;
         int hp = 3;
 
         SimNpc(int index, Tile home) {
             super(2692, "Chicken", home);
             this.home = home;
+            this.index = index;
         }
+
+        @Override public int index() { return index; }
 
         void step() {
             if (deadUntil > 0) {
@@ -1653,6 +1748,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
         final java.util.ArrayDeque<Tile> path = new java.util.ArrayDeque<>();
         Runnable onArrive;
         SimObject chopping;
+        SimRock mining;
         SimNpc fighting;
         int animation = -1;
         double healthBar = -1;
@@ -1663,6 +1759,7 @@ public final class SimulatedGame implements GameClient, InputBackend {
 
         void walkTo(Tile target, Runnable arrive) {
             chopping = null;
+            mining = null;
             fighting = null;
             animation = -1;
             path.clear();
@@ -1708,6 +1805,20 @@ public final class SimulatedGame implements GameClient, InputBackend {
                     }
                 }
             }
+            if (mining != null) {
+                if (mining.depleted() || freeSlots() == 0 || !hasPickaxe()) {
+                    mining = null;
+                    animation = -1;
+                } else if (rng.chance(0.35)) {
+                    // As in OSRS: copper, tin, iron... give one ore and the rock depletes.
+                    addItem(mining.oreId, mining.oreName, 1);
+                    gameMessage("You manage to mine some " + mining.oreName.toLowerCase(java.util.Locale.ROOT).replace(" ore", "") + ".");
+                    gainXp(Skill.MINING, 17);
+                    mining.depletedUntil = tick + 8;
+                    mining = null;
+                    animation = -1;
+                }
+            }
             if (fighting != null) {
                 if (fighting.deadUntil > 0) {
                     fighting = null;
@@ -1729,6 +1840,17 @@ public final class SimulatedGame implements GameClient, InputBackend {
             if (!tree.depleted() && freeSlots() > 0) {
                 chopping = tree;
                 animation = 879;
+            }
+        }
+
+        void startMining(SimRock rock) {
+            if (!hasPickaxe()) {
+                gameMessage("You need a pickaxe to mine this rock. You do not have a pickaxe which you have the Mining level to use.");
+                return;
+            }
+            if (!rock.depleted() && freeSlots() > 0) {
+                mining = rock;
+                animation = 625;
             }
         }
 
